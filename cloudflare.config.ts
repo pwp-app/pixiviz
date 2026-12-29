@@ -2,6 +2,7 @@ import { bindings, defineConfig } from 'cf/config';
 
 const optionalSecrets = [
   'AUTH_SECRET_PREVIOUS',
+  'PIXIV_TOKEN_POOL',
   'PIXIV_ACCESS_TOKEN',
   'PIXIV_REFRESH_TOKEN',
   'PIXIV_CLIENT_ID',
@@ -31,6 +32,16 @@ export default defineConfig(({ mode }) => {
   const names = (process.env.PIXIVIZ_SECRETS || '').split(',').map((key) => key.trim());
   const mail = process.env.PIXIVIZ_MAIL_FROM;
   const store = value('API_STORAGE') || 'd1';
+  const domains = local
+    ? []
+    : (process.env.PIXIVIZ_DOMAINS || '')
+        .split(',')
+        .map((host) => host.trim().toLowerCase())
+        .filter(Boolean);
+  for (const host of domains) {
+    if (host.length > 253 || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(host))
+      throw new Error('PIXIVIZ_DOMAINS must contain bare domain names');
+  }
   const env = {
     DB: bindings.d1({
       name: 'pixiviz',
@@ -63,6 +74,7 @@ export default defineConfig(({ mode }) => {
   return {
     worker: {
       name: 'pixiviz',
+      ...(domains.length ? { domains, workersDev: false, previewUrls: false } : {}),
       compatibilityFlags: ['nodejs_compat'],
       compatibilityDate: '2026-12-17',
       env,

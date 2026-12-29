@@ -1,0 +1,5 @@
+{
+  "sites": [],
+  "services": { "api": [], "images": [], "downloads": [] },
+  "settings": { "migrateFrom": [], "registration": true, "search": true }
+}

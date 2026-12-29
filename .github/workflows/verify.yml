@@ -30,6 +30,15 @@ jobs:
           PIXIVIZ_MAIL_FROM: login@example.org
           PIXIVIZ_API_STORAGE: r2
       - run: npm run test:cloudflare
+      - name: Check the integrated Wrangler configuration
+        run: |
+          npm run build:wrangler
+          npx wrangler deploy -c .cloudflare/output/v1/workers/default/wrangler.json --dry-run
+        env:
+          PIXIVIZ_DB_ID: 11111111-1111-4111-8111-111111111111
+          PIXIVIZ_DOMAINS: gallery.example.org,art.example.org
+          PIXIVIZ_MAIL_FROM: login@example.org
+          PIXIVIZ_SECRETS: PIXIV_TOKEN_POOL
       - run: npx playwright install --with-deps chromium firefox webkit
       - run: npm run test:e2e
   containers:

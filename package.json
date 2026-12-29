@@ -10,6 +10,7 @@
   "scripts": {
     "dev": "node --env-file-if-exists=.dev.vars ./node_modules/vite/bin/vite.js dev",
     "build": "vite build",
+    "build:wrangler": "npm run build && node scripts/wrangler-site.mjs",
     "preview": "npm run setup:local && node --env-file-if-exists=.dev.vars ./node_modules/vite/bin/vite.js build --mode preview && node --env-file-if-exists=.dev.vars ./node_modules/vite/bin/vite.js preview --mode preview",
     "check": "svelte-kit sync && svelte-check --fail-on-warnings --tsconfig ./tsconfig.json && tsc -p src/service-worker",
     "test": "node --import tsx --test tests/*.test.ts",
@@ -49,6 +50,7 @@
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.1",
+    "@cloudflare/config": "^1.3.1",
     "@cloudflare/workers-types": "^5.20261225.1",
     "@playwright/test": "^1.66.1",
     "@sveltejs/adapter-cloudflare": "^10.1.0",

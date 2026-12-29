@@ -18,6 +18,7 @@ const { values } = parseArgs({
     id: { type: 'string', default: '61919630' },
     split: { type: 'boolean', default: false },
     site: { type: 'boolean', default: false },
+    'require-live-app': { type: 'boolean', default: false },
   },
 });
 function origin(input: string) {
@@ -52,13 +53,23 @@ async function get(endpoint: string, expected = 200) {
     result.headers.get('x-pixiviz-source') || '',
     result.headers.get('x-pixiviz-cache') || '',
   );
-  assert.equal(result.status, expected, new URL(endpoint).pathname + ' returned ' + result.status);
+  if (result.status !== expected) {
+    const path = new URL(endpoint).pathname.split('/').slice(0, 4).join('/');
+    const type = result.headers.get('content-type')?.split(';')[0];
+    const code = type === 'application/json' ? (await result.json().catch(() => null))?.error : null;
+    const cause = typeof code === 'string' && /^[a-z_]{1,48}$/.test(code) ? code : 'unexpected_response';
+    assert.fail(path + ' returned ' + result.status + ' (' + cause + ')');
+  }
   assert.equal(result.headers.get('set-cookie'), null);
   return result;
 }
 async function call<R extends Route>(route: R, params: Record<string, string> = {}) {
   const result = await get(api + '/v1/' + route + '?' + new URLSearchParams(params));
   const cache = result.headers.get('x-pixiviz-cache');
+  if (values['require-live-app']) {
+    assert.equal(result.headers.get('x-pixiviz-source'), 'app', route + ' did not use Pixiv App');
+    assert.equal(cache, 'off', 'Use API_STORAGE=off on an isolated instance for live credential checks');
+  }
   assert.notEqual(
     cache,
     'write-failed',
@@ -98,6 +109,9 @@ if (values.site) {
 const denied = await get(api + '/v1/illust/search?word=R18', 403);
 assert.equal((await denied.json()).error, 'filtered');
 await get(images + '/image/invalid', 400);
+// Check public list access before looking up an individual work. A provider
+// refusal on detail triggers a withdrawal to protect other cached responses.
+await call('illust/rank', { mode: 'day' });
 const first = await call('illust/detail', { id });
 const { illust } = first.data;
 assert.equal(illust.id, Number(id));
@@ -113,7 +127,6 @@ assert.ok((await file.arrayBuffer()).byteLength > 256);
 const { user } = (await call('user/detail', { id: String(illust.user.id) })).data;
 assert.equal(user.id, illust.user.id);
 await call('user/illusts', { id: String(user.id) });
-await call('illust/rank', { mode: 'day' });
 await call('illust/search', { word: '風景', target: 'tag' });
 await call('search/suggestions', { keyword: '風景' });
 await call('user/search', { keyword: String(user.id) });
