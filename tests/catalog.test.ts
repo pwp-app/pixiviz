@@ -73,6 +73,47 @@ test('bounded topic index filters policy, age, repeat authors, hash collisions a
   assert.deepEqual(await recommend(DB, 'A', 2000), []);
 });
 
+test('a policy change can replace colliding card and topic slots in one gallery write', async (t) => {
+  const { DB, sqlite } = database(t);
+  const previous = art(121);
+  // The card slot repeats every 16384 IDs, the position within a topic every 24.
+  const replacement = art(previous.id + 49152);
+  const contender = art(replacement.id + 49152);
+  const seed = art(122, { tags: [{ name: '湖' }] });
+  await indexWorks(DB, 'A', { illust: previous });
+  const gallery = { illusts: [seed, replacement, contender, art(123, { tags: [] })], has_more: false };
+  await indexWorks(DB, 'B', gallery);
+  await indexWorks(DB, 'B', gallery);
+  assert.deepEqual(
+    sqlite
+      .prepare('SELECT id FROM art_cards ORDER BY slot')
+      .all()
+      .map((row) => row.id),
+    [replacement.id, seed.id, 123],
+  );
+  assert.deepEqual(
+    (await recommend(DB, 'B', seed.id)).map((item) => item.id),
+    [replacement.id],
+  );
+});
+
+test('rechecking an expired work updates its tags while retaining its author topic', async (t) => {
+  const { DB, sqlite } = database(t);
+  const work = art(301, { tags: [{ name: '湖' }] });
+  const oldSeed = art(302, { tags: work.tags });
+  const newSeed = art(303, { tags: [{ name: '星空' }] });
+  await indexWorks(DB, 'A', { illusts: [oldSeed, newSeed, work], has_more: false });
+  const related = async (id: number) => (await recommend(DB, 'A', id)).map((item) => item.id);
+  assert.deepEqual(await related(oldSeed.id), [work.id]);
+  assert.deepEqual(await related(newSeed.id), []);
+  sqlite.prepare('UPDATE art_cards SET checked=checked-10800 WHERE id=?').run(work.id);
+  const updated = { illust: { ...work, tags: newSeed.tags } };
+  await indexWorks(DB, 'A', updated);
+  await indexWorks(DB, 'A', updated);
+  assert.deepEqual(await related(oldSeed.id), []);
+  assert.deepEqual(await related(newSeed.id), [work.id]);
+});
+
 test('a real API miss fills D1, then local recommendations skip upstream entirely', async (t) => {
   const { DB } = database(t);
   const seed = art(400);

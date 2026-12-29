@@ -10,6 +10,7 @@ import reviewSchema from '../migrations/0003_review_pixiv.sql';
 import catalogSchema from '../migrations/0004_catalog_pixiv.sql';
 import artistSchema from '../migrations/0005_artist_pixiv.sql';
 import withdrawalSchema from '../migrations/0006_withdrawals_pixiv.sql';
+import topicSchema from '../migrations/0009_topics_pixiv.sql';
 import { serve } from './http';
 import { withdrawalServer } from './withdrawals';
 import { withdrawalLifetime } from '../core/pixiv/catalog';
@@ -23,6 +24,7 @@ db.exec(reviewSchema);
 db.exec(catalogSchema);
 db.exec(artistSchema);
 db.exec(withdrawalSchema);
+db.exec('BEGIN IMMEDIATE;\n' + topicSchema + '\nCOMMIT;');
 
 const DB: Database = {
   prepare(sql) {
