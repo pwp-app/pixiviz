@@ -5,6 +5,8 @@ import { BLOCK, LEGACY, REVIEW, classify } from '../safety/filter';
 import { remember } from '../safety/media';
 import type { Credentials } from './token';
 import type { Result } from './upstream';
+import { pauseFree, reserve } from './review-budget';
+import { mandatoryReview } from './mandatory-review';
 
 export interface DecisionEnv extends Credentials {
   OPENROUTER_API_KEY?: string;
@@ -12,10 +14,15 @@ export interface DecisionEnv extends Credentials {
   DECISION_MODEL?: string;
   DECISION_SAMPLE?: string;
   DECISION_DAILY_LIMIT?: string;
+  DECISION_FREE_DAILY_LIMIT?: string;
+  DECISION_PAID_DAILY_LIMIT?: string;
   RISK_HASH_KEY?: string;
 }
 
-const model = (env: DecisionEnv) => env.DECISION_MODEL || 'typesafe/jev-1.16';
+const freeFlash = 'perplexity/pplx-decider-flash-v1.3:free';
+const freeFull = 'perplexity/pplx-decider-v1.3:free';
+const tiered = (env: DecisionEnv) =>
+  env.DECISION_MODE === 'tiered' || (!env.DECISION_MODEL && env.DECISION_MODE !== 'required');
 const unavailable = () => new Failure(503, 'moderation_unavailable', 60);
 const blocked = () => new Failure(403, 'filtered');
 const now = () => Math.floor(Date.now() / 1000);
@@ -25,29 +32,16 @@ const number = (s: string | undefined, fallback: number) =>
 function enabled(env: DecisionEnv) {
   const mode = env.DECISION_MODE || 'auto';
   if (mode === 'off') return false;
-  if (mode !== 'auto' && mode !== 'required') throw unavailable();
-  if (!env.OPENROUTER_API_KEY && mode === 'required') throw unavailable();
+  if (mode !== 'auto' && mode !== 'required' && mode !== 'tiered') throw unavailable();
+  if (!env.OPENROUTER_API_KEY && mode !== 'auto') throw unavailable();
   return !!env.OPENROUTER_API_KEY;
 }
 
-export const decisionPolicy = (env: DecisionEnv) => (enabled(env) ? 'decisions-1:' + model(env) : 'local-1');
-
-// An atomic database increment reserves a call *before* contacting OpenRouter.
-// One counter is shared across replicas, regardless of the API route.
-async function reserve(env: DecisionEnv) {
-  const day = Math.floor(now() / 86400);
-  const max = Math.max(0, Math.floor(number(env.DECISION_DAILY_LIMIT, 600)));
-  if (!env.DB || !max) throw unavailable();
-  const result = await env.DB.prepare(
-    'INSERT INTO review_counters(bucket,points,expires) VALUES (?,1,?) ' +
-      'ON CONFLICT(bucket) DO UPDATE SET points=points+1 WHERE points<? RETURNING points',
-  )
-    .bind('calls:' + day, (day + 1) * 86400, max)
-    .first<{ points: number }>();
-  if (!result) throw new Failure(503, 'moderation_budget', (day + 1) * 86400 - now());
-  if (result.points === 1 || result.points % 32 === 0) {
-    await env.DB.prepare('DELETE FROM review_counters WHERE expires<=?').bind(now()).run();
-  }
+export function decisionPolicy(env: DecisionEnv) {
+  if (!enabled(env)) return 'local-1';
+  return tiered(env)
+    ? 'tiered-1:' + freeFlash + ':' + freeFull
+    : 'decisions-1:' + (env.DECISION_MODEL || freeFull);
 }
 
 function redact(text: string, limit: number) {
@@ -55,7 +49,12 @@ function redact(text: string, limit: number) {
 }
 
 type Evidence = { title: string; tags?: string[]; description?: string; author?: string };
-async function decisions(env: DecisionEnv, records: Evidence[], search = false): Promise<number[]> {
+type Review = 'art' | 'sample' | 'keyword' | 'high';
+async function decisions(env: DecisionEnv, records: Evidence[], review: Review) {
+  const search = review !== 'art';
+  const mandatory = review === 'keyword' || review === 'high';
+  const usePool = tiered(env);
+  const model = usePool ? (mandatory ? freeFull : freeFlash) : env.DECISION_MODEL || freeFull;
   const outcomes: number[] = [];
   for (let i = 0; i < records.length; i += 40) {
     const items = records.slice(i, i + 40);
@@ -78,7 +77,8 @@ async function decisions(env: DecisionEnv, records: Evidence[], search = false):
       ]),
     );
     try {
-      await reserve(env);
+      const available = await reserve(env, usePool ? 'free' : 'custom');
+      if (!available) break;
       const response = await (env.request ?? fetch)('https://openrouter.ai/api/v1/decisions', {
         method: 'POST',
         credentials: 'omit',
@@ -86,12 +86,16 @@ async function decisions(env: DecisionEnv, records: Evidence[], search = false):
         signal: AbortSignal.timeout(5500),
         headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + env.OPENROUTER_API_KEY },
         body: JSON.stringify({
-          model: model(env),
+          model,
           state: { items },
           questions,
           provider: { data_collection: 'deny', zdr: true },
         }),
       });
+      if (response.status === 429 && usePool) {
+        await pauseFree(env, response);
+        break;
+      }
       if (!response.ok) {
         void response.body?.cancel();
         throw unavailable();
@@ -115,9 +119,15 @@ async function decisions(env: DecisionEnv, records: Evidence[], search = false):
         outcomes.push(answer.noul);
       }
     } catch (error) {
-      if (error instanceof Failure && error.code === 'moderation_budget') throw error;
+      if (error instanceof Failure && error.code === 'moderation_budget') {
+        if (usePool && !mandatory) break;
+        throw error;
+      }
       throw unavailable();
     }
+  }
+  if (mandatory && outcomes.length === 0) {
+    return [await mandatoryReview(env, records[0].title, review === 'high')];
   }
   return outcomes;
 }
@@ -169,7 +179,8 @@ export async function reviewSearch(env: DecisionEnv, word: string, client: strin
   const score = await risk(env, client, flags & REVIEW ? 1 : 0);
   const rate = flags & REVIEW ? 1 : sampleRate(score, number(env.DECISION_SAMPLE, 0.02));
   if (randomInt(1000000) >= rate * 1000000) return;
-  const [probability] = await decisions(env, [{ title: redact(word, 100) }], true);
+  const review = score >= 6 ? 'high' : flags & REVIEW ? 'keyword' : 'sample';
+  const [probability] = await decisions(env, [{ title: redact(word, 100) }], review);
   if (probability >= 0.3) {
     await risk(env, client, probability >= 0.7 ? 4 : 2);
     throw blocked();
@@ -202,9 +213,13 @@ export async function screen(result: Result, env: DecisionEnv) {
   else if (result.subject) artwork(result.subject);
   else throw unavailable();
 
-  const scores = await decisions(env, rows);
+  const scores = await decisions(env, rows, 'art');
+  // Any remaining batches have passed local rules only. Preserve every
+  // earlier model denial and prevent cache/index admission of this page.
+  if (scores.length < rows.length) result.localReviewOnly = true;
   let index = 0;
   const allowed = (item?: Artwork) => {
+    if (index >= scores.length) return true;
     const ok = scores[index++] < 0.3;
     if (!ok && item) {
       remember(item.id, false);

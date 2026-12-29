@@ -4,10 +4,14 @@ services:
     extends:
       file: compose.api.yaml
       service: service
+    environment:
+      WITHDRAWAL_CHECKS: '1'
   image:
     extends:
       file: compose.image.yaml
       service: service
+    environment:
+      WITHDRAWAL_ORIGIN: http://api:8081
   https:
     image: caddy:2-alpine
     restart: unless-stopped

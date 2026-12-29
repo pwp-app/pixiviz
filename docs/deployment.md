@@ -135,7 +135,8 @@ RETURNING id, role;
 | `API_STORAGE`                                                                | 默认 `d1`。`off` 关闭快照和推荐。`r2` 为完整 Worker 增加私有 `ARCHIVE` 桶 `pixiviz-api`，保留 D1 推荐索引。参见[费用比较](storage.md) |
 | `RECOMMENDATIONS`                                                            | `off` 停用推荐及本地画师搜索，仍可保留 API 快照                                                                                       |
 | `PIXIV_MODE`、`PIXIV_USER_AGENT`                                             | 默认为 `auto`。授权来源与可用性见 [API 说明](moderation.md)                                                                           |
-| `DECISION_MODE`、`DECISION_MODEL`、`DECISION_SAMPLE`、`DECISION_DAILY_LIMIT` | OpenRouter 开关、模型、低风险抽样比例和每日调用次数上限                                                                               |
+| `DECISION_MODE`、`DECISION_MODEL`、`DECISION_SAMPLE`、`DECISION_DAILY_LIMIT` | [OpenRouter 审核](moderation.md#openrouter)开关、指定模型、低风险抽样比例和每日调用总上限                                             |
+| `DECISION_FREE_DAILY_LIMIT`、`DECISION_PAID_DAILY_LIMIT`                     | 分级模式的免费与付费请求上限，付费默认为 0                                                                                            |
 | `SEARCH_DISABLED`                                                            | `1` 暂停作品搜索、画师搜索和联想                                                                                                      |
 | `ALLOWED_ORIGINS`                                                            | API 和图片的浏览器跨域策略，默认 `*`，可配置逗号分隔的完整站点来源。生产建议显式指定站点                                              |
 | `JINDAN_MIRRORS`                                                             | 已授权的 HTTPS 配置镜像来源，以逗号分隔                                                                                               |

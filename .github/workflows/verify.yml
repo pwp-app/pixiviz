@@ -56,6 +56,7 @@ jobs:
           docker compose up -d --wait --wait-timeout 90
           docker compose exec -T api wget -qO- http://127.0.0.1:8080/v1/ping
           docker compose exec -T image wget -qO- http://127.0.0.1:8080/image/health
+          docker compose exec -T image node --input-type=module -e "if ((await fetch('http://api:8081/withdrawn/1')).status !== 204) process.exit(1)"
           docker compose exec -T https cat /data/caddy/pki/authorities/local/root.crt > "$RUNNER_TEMP/localhost.crt"
           curl --fail --cacert "$RUNNER_TEMP/localhost.crt" https://localhost/v1/ping
           curl --fail --cacert "$RUNNER_TEMP/localhost.crt" https://localhost/image/health

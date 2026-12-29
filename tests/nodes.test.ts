@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
+import { api } from '../core/pixiv/api';
+import { withdraw } from '../core/pixiv/catalog';
+import { verifyMedia } from '../core/safety/media';
 import { download } from '../src/lib/client/media';
 import { healthChecks, NodeHealth, nodes, terminal } from '../src/lib/client/nodes';
 import { publicDirectory } from '../src/lib/directory';
-import { art, mock } from './fixtures';
+import { publicSource } from '../src/lib/server/public-node';
+import { art, database, local, master, mock, pagePath } from './fixtures';
 
 const a = 'https://a.test';
 const b = 'https://b.test';
@@ -13,6 +17,102 @@ const directory = (services = { api: [a, b], images: [a, b], downloads: [a, b] }
   publicDirectory({ services }, 1);
 const pong = () => Response.json({ pong: 1 });
 const media = () => Response.json({ ok: true, service: 'image-proxy' });
+
+const pinned = () => publicSource(a, directory(), new URL('https://gallery.test'))!;
+const nodeReply = (data: unknown, localOnly = false) =>
+  Response.json(data, {
+    headers: {
+      'access-control-allow-origin': 'https://gallery.test',
+      ...(localOnly ? { 'x-pixiviz-review': 'local-only' } : {}),
+    },
+  });
+
+test('a locally reviewed node response cannot authorize media, snapshots or recommendations', async (t) => {
+  const { DB, sqlite } = database(t);
+  const env = { DB, publicSource: pinned() };
+  await withdraw(DB, [8902]);
+  const calls = t.mock.method(globalThis, 'fetch', async () =>
+    nodeReply({ illusts: [art(8901), art(8902), { ...art(8903), x_restrict: 1 }], has_more: false }, true),
+  );
+  const req = local('/v1/illust/rank');
+  const live = await api(req, env);
+  assert.equal(live.status, 200);
+  assert.equal(live.headers.get('cache-control'), 'no-store');
+  assert.equal(live.headers.get('x-pixiviz-review'), 'local-only');
+  assert.equal(live.headers.get('x-pixiviz-cache'), 'off');
+  const body = await live.json();
+  assert.deepEqual(
+    body.illusts.map((item: { id: number }) => item.id),
+    [8901],
+  );
+  assert.equal(sqlite.prepare('SELECT count(*) AS n FROM api_snapshots').get()?.n, 0);
+  assert.equal(sqlite.prepare('SELECT count(*) AS n FROM art_cards').get()?.n, 0);
+  await assert.rejects(
+    verifyMedia(
+      master(8901),
+      { request: mock(() => new Response(null, { status: 403 })) },
+      new AbortController().signal,
+    ),
+    /unavailable/,
+  );
+  calls.mock.mockImplementation(async () => nodeReply({ illusts: [art(8904)], has_more: false }));
+  const approved = await api(req, env);
+  assert.equal(approved.headers.get('x-pixiviz-cache'), 'miss');
+  assert.equal(approved.headers.get('x-pixiviz-review'), null);
+  assert.equal((await api(req, env)).headers.get('x-pixiviz-cache'), 'hit');
+  assert.equal(calls.mock.callCount(), 2);
+  assert.equal(sqlite.prepare('SELECT id FROM art_cards').get()?.id, 8904);
+});
+
+test('the Worker always sends a search back through the pinned node risk checks', async (t) => {
+  const { DB } = database(t);
+  const env = { DB, publicSource: pinned() };
+  const calls = t.mock.method(globalThis, 'fetch', async () =>
+    nodeReply({ illusts: [art(8905)], has_more: false }),
+  );
+  const req = local('/v1/illust/search?word=clouds');
+  assert.equal((await api(req, env)).status, 200);
+  calls.mock.mockImplementation(async () => Response.json({ error: 'moderation_budget' }, { status: 503 }));
+  const denied = await api(req, env);
+  assert.equal(denied.status, 503);
+  assert.equal((await denied.json()).error, 'moderation_budget');
+  assert.equal((await api(local('/v1/illust/search?word=R18'), env)).status, 403);
+  assert.equal(calls.mock.callCount(), 2);
+});
+
+test('animation caching requires both the node detail and the animation to pass review', async (t) => {
+  const { DB } = database(t);
+  const env = { DB, publicSource: pinned() };
+  const id = 8906;
+  const req = local('/v1/ugoira/meta?id=' + id);
+  let weak = '/v1/illust/detail';
+  const calls = t.mock.method(
+    globalThis,
+    'fetch',
+    mock(({ pathname }) =>
+      nodeReply(
+        pathname === '/v1/illust/detail'
+          ? { illust: art(id, { type: 'ugoira' }) }
+          : {
+              ugoira_metadata: {
+                zip_urls: {
+                  medium: 'https://i.pximg.net/img-zip-ugoira' + pagePath(id) + '_ugoira1920x1080.zip',
+                },
+                frames: [{ file: '000.jpg', delay: 25 }],
+              },
+            },
+        pathname === weak,
+      ),
+    ),
+  );
+  assert.equal((await api(req, env)).headers.get('x-pixiviz-review'), 'local-only');
+  weak = '/v1/ugoira/meta';
+  assert.equal((await api(req, env)).headers.get('x-pixiviz-review'), 'local-only');
+  weak = '';
+  assert.equal((await api(req, env)).headers.get('x-pixiviz-cache'), 'miss');
+  assert.equal((await api(req, env)).headers.get('x-pixiviz-cache'), 'hit');
+  assert.equal(calls.mock.callCount(), 6);
+});
 
 test('only public health paths, two concurrent requests, separate API ranking and shared media ranking', async () => {
   let now = Date.now();

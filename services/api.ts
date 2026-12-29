@@ -11,6 +11,8 @@ import catalogSchema from '../migrations/0004_catalog_pixiv.sql';
 import artistSchema from '../migrations/0005_artist_pixiv.sql';
 import withdrawalSchema from '../migrations/0006_withdrawals_pixiv.sql';
 import { serve } from './http';
+import { withdrawalServer } from './withdrawals';
+import { withdrawalLifetime } from '../core/pixiv/catalog';
 
 const root = process.env.DATA_DIR || './data';
 mkdirSync(root, { recursive: true, mode: 0o700 });
@@ -53,4 +55,15 @@ function tokenKey() {
 }
 
 const env: ApiEnv = { ...process.env, DB, TOKEN_ENCRYPTION_KEY: tokenKey() };
-serve((request, client) => api(request, env, client)).once('close', () => db.close());
+function startWithdrawals() {
+  if (process.env.WITHDRAWAL_CHECKS !== '1') return;
+  const denied = db.prepare('SELECT 1 FROM art_withdrawals WHERE id=? AND checked>=?');
+  return withdrawalServer(
+    (id) => !!denied.get(id, Math.floor(Date.now() / 1000) - withdrawalLifetime),
+  ).listen(8081, process.env.HOST || '0.0.0.0');
+}
+const checks = startWithdrawals();
+serve((request, client) => api(request, env, client)).once('close', () => {
+  if (checks) checks.close(() => db.close());
+  else db.close();
+});

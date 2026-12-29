@@ -36,7 +36,10 @@ async function load(url: URL, site: string) {
     throw new Failure(503, 'upstream_unavailable');
   }
   try {
-    return await readNodePayload(url, response);
+    return {
+      data: await readNodePayload(url, response),
+      localReviewOnly: response.headers.get('x-pixiviz-review') === 'local-only',
+    };
   } catch (error) {
     // An unrelated gateway refusal must not withdraw a work from the catalog.
     if (error instanceof Failure && error.status === 403 && error.code !== 'filtered')
@@ -68,10 +71,17 @@ export function publicSource(
       const url = endpoint(pin, q);
       if (q.route === 'ugoira/meta') {
         const detail = await load(new URL('/v1/illust/detail?id=' + q.id, pin), request.origin);
-        if (!('illust' in detail) || detail.illust.type !== 'ugoira') throw new Failure(403, 'filtered');
-        return { data: await load(url, request.origin), subject: detail.illust, source: 'node' };
+        if (!('illust' in detail.data) || detail.data.illust.type !== 'ugoira')
+          throw new Failure(403, 'filtered');
+        const animation = await load(url, request.origin);
+        return {
+          data: animation.data,
+          subject: detail.data.illust,
+          source: 'node',
+          localReviewOnly: detail.localReviewOnly || animation.localReviewOnly,
+        };
       }
-      return { data: await load(url, request.origin), source: 'node' };
+      return { ...(await load(url, request.origin)), source: 'node' };
     },
   };
 }

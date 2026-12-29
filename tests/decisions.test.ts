@@ -25,7 +25,7 @@ test('search sampling escalates to required review and does not send blocked tex
       const body = JSON.parse(String(init.body));
       assert.deepEqual(body.provider, { data_collection: 'deny', zdr: true });
       assert.equal(body.questions.q0.type, 'noul');
-      assert.equal(body.model, 'typesafe/jev-1.16');
+      assert.equal(body.model, 'perplexity/pplx-decider-v1.3:free');
       requests.push(String(init.body));
       return answers(noul(0.1));
     }),
@@ -64,6 +64,7 @@ test('budget increment is atomic, exhausted checks never pass silently', async (
   const env: DecisionEnv = {
     DB,
     OPENROUTER_API_KEY: 'test-only',
+    DECISION_MODE: 'required',
     DECISION_DAILY_LIMIT: '2',
     DECISION_SAMPLE: '1',
     request: mock(() => {

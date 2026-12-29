@@ -88,7 +88,7 @@ export function activePolicy(env: ApiEnv) {
   if (env.publicSource)
     return {
       effective: 'node',
-      policy: policyHash + '/4/node/' + env.publicSource.origin + '/' + decisionPolicy(env),
+      policy: policyHash + '/5/node/' + env.publicSource.origin + '/' + decisionPolicy(env),
     };
   const mode = env.PIXIV_MODE || 'auto';
   if (!['app', 'auto', 'web'].includes(mode)) throw new Failure(503, 'invalid_provider');
@@ -102,7 +102,9 @@ export async function query(q: Query, env: ApiEnv, client = '') {
   await reviewSearch(env, q.word, client, q.route === 'search/suggestions');
   const { effective, policy } = activePolicy(env);
   const key = cacheKey(q, policy);
-  const archive = storage(env);
+  // The node applies risk-based checks before its own cache. Do not let a
+  // Worker snapshot (including a stale one) short-circuit those checks.
+  const archive = env.publicSource && q.word ? undefined : storage(env);
   const db = env.DB;
   const catalog = env.RECOMMENDATIONS !== 'off' && env.API_STORAGE !== 'off' && db;
   const names = catalog && q.route === 'user/search' && !/^[1-9]\d{0,14}$/.test(q.word);
@@ -155,10 +157,19 @@ export async function query(q: Query, env: ApiEnv, client = '') {
         await excludeWithdrawn(db, result.data, subject);
       } catch (error) {
         if (error instanceof Failure) throw error;
+        if (result.localReviewOnly) throw new Failure(503, 'moderation_unavailable');
         // Live data has independently passed the active policy, but we cannot
         // validate old local candidates or admit a new snapshot in this case.
         return response(result, 'write-failed');
       }
+    }
+    // A successful local review can serve this request only. Never authorize
+    // later media reads or populate enhanced snapshots and recommendation cards.
+    if (result.localReviewOnly) {
+      const live = response(result, 'off');
+      live.headers.set('cache-control', 'no-store');
+      live.headers.set('x-pixiviz-review', 'local-only');
+      return live;
     }
     rememberResponse(result.data);
     const entry: Entry = { data: result.data, source: result.source, created: Date.now() };

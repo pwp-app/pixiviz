@@ -9,6 +9,8 @@ export interface Result {
   source: Provider;
   subject?: Artwork;
   rejected?: number[];
+  // Local rules passed, but an optional model check could not run.
+  localReviewOnly?: boolean;
 }
 
 // Parameter errors can also mention OAuth or access_token. Only recognized

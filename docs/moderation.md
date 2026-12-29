@@ -86,9 +86,18 @@ npm test
 
 ## OpenRouter
 
-设置 `OPENROUTER_API_KEY` 启用 [Decisions API](https://openrouter.ai/docs/guides/features/decisions)，建议同时设置独立的 `RISK_HASH_KEY`。默认模型 [typesafe/jev-1.16](https://openrouter.ai/typesafe/jev-1.16)。请求使用 `POST /api/v1/decisions`，把用户输入视作不可信状态，按记录提出 [noul 问题](https://openrouter.ai/docs/guides/features/decisions-schema)，每批最多 40 条。部署前应根据自己的中日文样本评估误判率，检查模型当前费率和[零数据留存提供方](https://openrouter.ai/docs/guides/features/zdr)的可用性。
+默认 `DECISION_MODE=auto`。没有 `OPENROUTER_API_KEY` 时只运行本地规则。有密钥且未显式指定 `DECISION_MODEL` 时，采用下表中的分级审核。生产可显式设置 `DECISION_MODE=tiered`，这样缺少密钥会停止提供需要审核的数据。建议另外配置独立的 `RISK_HASH_KEY`。
 
-- `DECISION_MODE=auto` 在没有密钥时只用本地规则。`required` 要求可用的模型配置，`off` 禁用远程决策。启用后在首次写入前审核作品、画师、联想结果及动图对应作品。概率达到 0.30 或拒答即不展示。请求失败、协议异常或额度不足会拒绝未完成审核的结果。
+| 场景                                             | 优先使用的免费决策模型                                                              | 免费额度不足时                                                                       |
+| ------------------------------------------------ | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| 作品、画师、联想结果、动图对应作品和普通搜索抽检 | [Decider Flash V1.3](https://openrouter.ai/perplexity/pplx-decider-flash-v1.3:free) | 保留本地拦截和已有拒绝。未完成增强审核的作品页不写快照与推荐库，标记 `no-store`      |
+| 含待审词的搜索                                   | [Decider V1.3](https://openrouter.ai/perplexity/pplx-decider-v1.3:free)             | 允许付费时使用 [HY 4.1 Flash](https://openrouter.ai/tencent/hy4.1-flash)             |
+| 风险分至少 6 或无法可靠确定风险的搜索            | Decider V1.3                                                                        | 允许付费时使用 [DeepSeek V4 Flash](https://openrouter.ai/deepseek/deepseek-v4-flash) |
+
+- 两种免费模型调用 [Decisions API](https://openrouter.ai/docs/guides/features/decisions)，每批最多 40 条，按 [noul](https://openrouter.ai/docs/guides/features/decisions-schema) 概率逐项判断，达到 0.30 或拒答即拦截。付费兜底只接受[结构化输出](https://openrouter.ai/docs/guides/features/structured-outputs)的单条布尔判定，限制输入输出单价，保留 [ZDR](https://openrouter.ai/docs/guides/features/zdr) 和禁止数据收集的路由要求。
+- 只有本地免费配额耗尽或上游明确报告免费模型限额时才进入下一档。共享数据库记录冷却时间。普通限流、账户限制、鉴权失败、断网、响应异常和拒答均不会触发付费。必检无法完成时返回 503，不能通过缓存或换节点跳过。已拒绝内容返回 403。
+- `DECISION_MODE=off` 关闭远程审核。`required` 强制每批审核成功，未指定模型时使用免费的 Decider V1.3。`auto` 下显式指定 `DECISION_MODEL` 保留严格的单模型行为，可能计费。显式 `tiered` 使用固定的分级模型。
 - 搜索先检查强拦截和旧词。普通搜索默认抽检 2%，`DECISION_SAMPLE` 可调。风险分 1、3、6 分别把概率提升至至少 15%、50%、100%。待审词必检。强拦截直接拒绝并增加风险计数，模型判定风险的查询也会增加分数。风险值按 30 分钟窗口重新计算。联想输入不直接发给模型，也不为逐键输入累加风险。
 - D1 或 SQLite 中使用窗口化 HMAC 标识，默认依据请求来源地址，多个使用同一出口的访客可能相互影响。传给模型前遮蔽链接、邮箱、长数字和部分账号。不会主动附带来源地址、登录邮箱、历史或收藏。部分自由文本仍可能包含个人信息，启用外部服务前应向用户说明。
-- `DECISION_DAILY_LIMIT` 默认每天 UTC 600 个模型请求，跨实例共享同一数据库时原子扣减。批数限制无法代替金额上限，建议为 OpenRouter 密钥额外配置预算。生产可在密钥轮换前后用测试样本验证模型、协议、隐私策略和上游限额。
+- `DECISION_DAILY_LIMIT` 默认每天 UTC 最多 600 个请求，包含失败请求。分级模式另有两个上限。`DECISION_FREE_DAILY_LIMIT` 默认 1000 次，免费决策每分钟合计最多 20 次，实际可用量以 [OpenRouter 配额](https://openrouter.ai/docs/api_reference/limits) 为准。`DECISION_PAID_DAILY_LIMIT` 默认为 0，只有明确设置正数才允许必检使用付费兜底。总上限永远优先。每个独立数据库各自计数，多节点应另外设置密钥金额上限。
+- Docker 合并部署通过私有网络的 8081 端口让图片代理核对 API 撤回表。只发送作品编号，未命中仍须核对 Pixiv 的公开分级。禁止公开此端口。独立部署需要配对时在 API 设置 `WITHDRAWAL_CHECKS=1`，在图片代理设置 `WITHDRAWAL_ORIGIN=http://api:8081` 并确保私网可达。单独部署的图片代理未配置此变量时仍使用公开分级核对。
