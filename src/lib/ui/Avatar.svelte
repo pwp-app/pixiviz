@@ -1,11 +1,16 @@
 <script lang="ts">
   import type { Artist } from '#core/contracts.ts';
   import Picture from './Picture.svelte';
-  let { user, size = 24, eager = false }: { user: Artist; size?: number; eager?: boolean } = $props();
+  let {
+    user,
+    size = 24,
+    eager = false,
+    defer = false,
+  }: { user: Artist; size?: number; eager?: boolean; defer?: boolean } = $props();
 </script>
 
 <span style:width={'var(--avatar-size, ' + size + 'px)'} style:font-size={Math.max(11, size * 0.4) + 'px'}>
-  <Picture src={user.profile_image_urls.medium} avatar={user.name} {eager} />
+  <Picture src={user.profile_image_urls.medium} avatar={user.name} {eager} {defer} />
 </span>
 
 <style>

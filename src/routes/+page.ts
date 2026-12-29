@@ -1,3 +1,4 @@
+import { browser } from '$app/env';
 import { call } from '#lib/api.ts';
 import { featured, panoramic } from '#lib/featured.ts';
 import type { PageLoad } from './$types';
@@ -16,7 +17,9 @@ export const load: PageLoad = async ({ fetch, url, parent }) => {
       boot.directory,
       'illust/related',
       { id: seed.id, local: 1 },
-      AbortSignal.timeout(3200),
+      // During SSR the fetch hook can keep a slow result warming the cache.
+      // On client navigation use the current ranking if the node is slow.
+      AbortSignal.timeout(browser ? 350 : 3200),
     ).catch(() => undefined));
   return { mode, first, slides: featured(rec?.value?.illusts || [], ranked) };
 };

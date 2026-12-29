@@ -8,6 +8,7 @@
     alt = '',
     priority = false,
     eager = false,
+    defer = false,
     fit = 'cover',
     local = false,
     avatar = '',
@@ -19,6 +20,7 @@
     alt?: string;
     priority?: boolean;
     eager?: boolean;
+    defer?: boolean;
     fit?: 'cover' | 'contain';
     local?: boolean;
     avatar?: string;
@@ -43,21 +45,35 @@
 </script>
 
 {#if current}
-  {#key current}
-    {const path = $derived(current)}
-    <img
-      src={path}
-      {alt}
-      loading={priority || eager ? 'eager' : 'lazy'}
-      decoding="async"
-      fetchpriority={priority ? 'high' : 'auto'}
-      style:object-fit={fit}
-      style:object-position={position}
-      referrerpolicy="no-referrer"
-      {@attach (img) => check(img, path)}
-      onerror={() => next(path)}
-    />
-  {/key}
+  {#if defer}
+    <noscript>
+      <img
+        src={current}
+        {alt}
+        loading="lazy"
+        decoding="async"
+        style:object-fit={fit}
+        style:object-position={position}
+        referrerpolicy="no-referrer"
+      />
+    </noscript>
+  {:else}
+    {#key current}
+      {const path = $derived(current)}
+      <img
+        {alt}
+        loading={priority || eager ? 'eager' : 'lazy'}
+        decoding="async"
+        fetchpriority={priority ? 'high' : 'auto'}
+        style:object-fit={fit}
+        style:object-position={position}
+        referrerpolicy="no-referrer"
+        src={path}
+        {@attach (img) => check(img, path)}
+        onerror={() => next(path)}
+      />
+    {/key}
+  {/if}
 {:else if avatar}
   <span aria-hidden="true">{Array.from(avatar)[0]}</span>
 {:else}

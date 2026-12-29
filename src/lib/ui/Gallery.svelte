@@ -5,7 +5,7 @@
   import X from '@lucide/svelte/icons/x';
   import type { Tile } from '#lib/library.ts';
   import { context } from '#lib/client/site.svelte.ts';
-  import { placements, ratio } from '#lib/masonry.ts';
+  import { createPlacements, ratio } from '#lib/masonry.ts';
   import Picture from './Picture.svelte';
   import Avatar from './Avatar.svelte';
 
@@ -23,7 +23,35 @@
     priority?: boolean;
   } = $props();
   const app = context();
-  let layout = $derived(placements(items));
+  const place = createPlacements();
+  let layout = $derived(place(items));
+  let savedIds = $derived(
+    folder ? new Set(app.user.library.folders[folder]?.map((entry) => entry.id)) : app.user.ids,
+  );
+
+  // Native lazy loading may fetch several screens of thumbnails and avatars.
+  // Observe both together, and keep revealed cards ready when scrolling back.
+  const visible = $state<Record<number, boolean>>({});
+  let observer: IntersectionObserver | undefined;
+  function revealNearby(card: HTMLElement) {
+    if (!window.IntersectionObserver) {
+      visible[Number(card.dataset.preview)] = true;
+      return;
+    }
+    const shared = (observer ??= new IntersectionObserver(
+      (entries, current) => {
+        for (const { target, isIntersecting } of entries) {
+          if (!isIntersecting) continue;
+          visible[Number((target as HTMLElement).dataset.preview)] = true;
+          current.unobserve(target);
+        }
+      },
+      { rootMargin: '600px 0px' },
+    ));
+    shared.observe(card);
+    return () => shared.unobserve(card);
+  }
+
   function label(item: Tile) {
     const text = ['查看作品 ' + item.title];
     if (ranked && item.rank) text.push('第 ' + item.rank + ' 名');
@@ -40,12 +68,9 @@
 <div class="gallery">
   <div class="grid">
     {#each items as item, index (item.id)}
-      {const saved = $derived(
-        folder
-          ? app.user.library.folders[folder]?.some((entry) => entry.id === item.id)
-          : app.user.ids.has(item.id),
-      )}
-      <article style={layout[index]}>
+      {const saved = $derived(savedIds.has(item.id))}
+      {const defer = $derived(index >= 6 && !visible[item.id])}
+      <article style={layout[index]} data-preview={item.id} {@attach revealNearby}>
         <div class="art" style:aspect-ratio={'1 / ' + ratio(item)}>
           <a class="preview" href={'/pic/' + item.id} aria-label={label(item)}>
             <Picture
@@ -55,6 +80,7 @@
               position={item.height / item.width > 2.45 ? 'center top' : 'center'}
               priority={priority && index === 0}
               eager={index < 5}
+              {defer}
             />
             {#if ranked && item.rank}<span class="rank" aria-hidden="true">{item.rank}</span>{/if}
             {#if item.type === 'ugoira'}<span class="badge" aria-hidden="true">
@@ -76,7 +102,7 @@
           <a class="ellipsis title" href={'/pic/' + item.id} title={item.title}>{item.title}</a>
           {#if item.user.id}
             <a class="author" href={'/artist/' + item.user.id}>
-              <Avatar user={item.user} size={20} />
+              <Avatar user={item.user} size={20} {defer} />
               <span class="ellipsis">{item.user.name}</span>
             </a>
           {:else}<small class="muted">{item.user.name}</small>{/if}

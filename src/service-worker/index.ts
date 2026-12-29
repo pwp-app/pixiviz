@@ -10,8 +10,9 @@ const thumbnails = prefix + 'thumbs-' + policyHash;
 const offline = '/offline';
 const pages = new Set([offline, '/history', '/collection']);
 const absolute = ({ path }: { path: string }) => new URL(path, self.location.href).pathname;
+const versioned = new Set(immutable.map(absolute));
 const files = new Set([
-  ...immutable.map(absolute),
+  ...versioned,
   ...assets.map(absolute).filter((path) => /^\/(?:icons\/|favicon\.png)/.test(path)),
 ]);
 const maxImages = 120;
@@ -28,7 +29,9 @@ async function install() {
       (path) =>
         new Request(path, {
           credentials: 'omit',
-          cache: 'reload',
+          // Reuse hashed assets loaded by the page. HTML and icons keep their
+          // names between releases and always need a fresh response.
+          cache: versioned.has(path) ? 'force-cache' : 'reload',
           redirect: 'error',
         }),
     ),

@@ -71,6 +71,8 @@ for (const target of ['site', 'api', 'image'] as const) {
       delete env.JINDAN_MIRRORS;
     }
     const outbound: string[] = [];
+    const recommendations = Promise.withResolvers<void>();
+    const related = '/ajax/illust/' + safe + '/recommend/init';
     const runtime = new Miniflare({
       cf: false,
       enableDevRegistry: false,
@@ -87,8 +89,13 @@ for (const target of ['site', 'api', 'image'] as const) {
                 if (url.hostname === 'www.pixiv.net' && path === '/ranking.php') {
                   return EdgeResponse.json({
                     date: '20261210',
-                    contents: [art(safe), { ...art(hidden), x_restrict: 1 }],
+                    contents: [art(safe, { height: 600 }), { ...art(hidden), x_restrict: 1 }],
                   });
+                }
+                if (url.hostname === 'www.pixiv.net' && path === related) {
+                  return recommendations.promise.then(() =>
+                    EdgeResponse.json({ body: { illusts: [art(78001, { height: 540 })] } }),
+                  );
                 }
                 if (url.hostname === 'www.pixiv.net' && path.startsWith('/ajax/illust/')) {
                   const id = Number(path.split('/').pop());
@@ -166,9 +173,37 @@ for (const target of ['site', 'api', 'image'] as const) {
         assert.deepEqual(await (await get('/announcements')).json(), { announcements: [] });
         await verifyMail(runtime, !!env.EMAIL);
         await get('/admin', 403);
-        const html = await (await get('/')).text();
-        assert.ok(html.includes('湖上 ' + safe));
-        assert.ok(!html.includes('湖上 ' + hidden));
+        // Hold the upstream recommendation until the first page has arrived.
+        // Rendering the ranking must not wait for or repeat that request.
+        const fallback = setTimeout(() => recommendations.resolve(), 5000);
+        try {
+          const html = await (await get('/')).text();
+          assert.ok(html.includes('湖上 ' + safe));
+          assert.ok(!html.includes('湖上 ' + hidden));
+          assert.ok(html.includes('精选作品'));
+          assert.ok(!html.includes('湖上 78001'));
+          assert.ok(outbound.includes(related));
+        } finally {
+          clearTimeout(fallback);
+          recommendations.resolve();
+        }
+        if (store.value !== 'off') {
+          // Check the finished waitUntil write before making a second request.
+          const ready = async () =>
+            store.value === 'r2'
+              ? (await (await runtime.getR2Bucket('ARCHIVE')).list({ prefix: 'public/v3/illust/related/' }))
+                  .objects.length
+              : await db
+                  .prepare(
+                    "SELECT count(*) AS n FROM api_snapshots WHERE digest LIKE 'public/v3/illust/related/%'",
+                  )
+                  .first('n');
+          for (let n = 0; n < 60 && !(await ready()); n++) await delay(50);
+          assert.equal(await ready(), 1);
+          const warm = await (await get('/')).text();
+          assert.ok(warm.includes('湖上 78001'));
+          assert.equal(outbound.filter((path) => path === related).length, 1);
+        }
         await get('/manifest.webmanifest');
         const sw = await get('/service-worker.js');
         assert.match(sw.headers.get('content-type') ?? '', /javascript/);

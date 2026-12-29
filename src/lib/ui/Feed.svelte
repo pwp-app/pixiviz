@@ -36,6 +36,7 @@
   let loading = $state(false);
   let failure = $state('');
   let emptyPages = 0;
+  let knownIds: Set<number> | undefined;
   let target = $state<HTMLDivElement>();
   let auto = $state(true);
   onDestroy(() => controller.abort());
@@ -59,6 +60,7 @@
     const value = feeds.take(key);
     if (!value || !seed || seed.illusts.some((item, i) => item.id !== value.items[i]?.id)) return;
     items = value.items;
+    knownIds = undefined;
     current = value.current;
     more = value.more;
   }
@@ -68,20 +70,16 @@
     loading = true;
     failure = '';
     try {
-      const result = await call(
-        fetch,
-        app.config,
-        route,
-        { ...params, page: current + 1 },
-        controller.signal,
-      );
+      const page = current + 1;
+      const result = await call(fetch, app.config, route, { ...params, page }, controller.signal);
+      if (controller.signal.aborted || current + 1 !== page) return;
       if (!result.value) {
         failure = explain(result.error);
         return;
       }
-      const occupied = new Set(items.map(({ id }) => id));
+      const occupied = (knownIds ??= new Set(items.map(({ id }) => id)));
       const fresh = result.value.illusts.filter(({ id }) => !occupied.has(id) && occupied.add(id));
-      items = [...items, ...fresh];
+      if (fresh.length) items = [...items, ...fresh];
       current++;
       more = result.value.has_more && current < 100;
       emptyPages = fresh.length ? 0 : emptyPages + 1;

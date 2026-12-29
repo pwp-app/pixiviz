@@ -10,7 +10,6 @@
   import { init } from '#lib/client/site.svelte.ts';
   import Header from '#lib/ui/Header.svelte';
   import Empty from '#lib/ui/Empty.svelte';
-  import Panels from '#lib/ui/Panels.svelte';
   import type { LayoutProps } from './$types';
 
   let { data, children }: LayoutProps = $props();
@@ -73,7 +72,17 @@
 <div class="feedback" role="status" aria-live="polite">
   {#if app.toast}<div class="toast">{app.toast}</div>{/if}
 </div>
-{#if app.panel && app.panel !== 'notices'}<Panels />{/if}
+{#if app.panel && app.panel !== 'notices'}
+  {#await import('#lib/ui/Panels.svelte')}
+    <div class="feedback" role="status"><div class="toast waiting">正在打开…</div></div>
+  {:then panels}
+    <panels.default />
+  {:catch}
+    <div class="feedback" role="alert">
+      <button class="toast dismiss" onclick={() => (app.panel = null)}>面板加载失败，请稍后重试。关闭</button>
+    </div>
+  {/await}
+{/if}
 
 <style>
   main {
@@ -121,6 +130,13 @@
     inset-inline: 0;
     z-index: 50;
     pointer-events: none;
+  }
+  .toast.waiting {
+    animation-delay: 200ms;
+    animation-fill-mode: backwards;
+  }
+  .dismiss {
+    pointer-events: auto;
   }
   .toast {
     max-width: 86vw;

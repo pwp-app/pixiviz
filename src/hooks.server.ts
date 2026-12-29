@@ -1,12 +1,18 @@
 import type { Handle, HandleFetch } from '@sveltejs/kit/hooks';
 import '#core/safety/worker.ts';
+import { waitUntil } from 'cloudflare:workers';
+import { coverResponse } from '#lib/server/cover-response.ts';
 import { nodeResponse } from '#lib/server/node-response.ts';
 
 export const handleFetch: HandleFetch = async ({ event, request, fetch }) => {
   const url = new URL(request.url);
-  const response = await fetch(request);
-  if (url.origin !== event.url.origin && /^\/v1\/(?:illust|user|ugoira|search)\//.test(url.pathname))
-    return nodeResponse(url, response);
+  const pending = fetch(request);
+  const remote =
+    url.origin !== event.url.origin && /^\/v1\/(?:illust|user|ugoira|search)\//.test(url.pathname);
+  const response = remote ? pending.then((result) => nodeResponse(url, result)) : pending;
+  if (event.route.id === '/' && url.pathname === '/v1/illust/related') {
+    return coverResponse(response, waitUntil);
+  }
   return response;
 };
 

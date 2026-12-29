@@ -161,3 +161,41 @@ test('the description makes room for its toggle without moving the tags and adap
   await page.setViewportSize({ width: 360, height: 800 });
   await expect(more).toBeVisible();
 });
+
+test('the last thumbnail loads on approach without shifting its reserved slot', async ({ page }) => {
+  const icon = readFileSync('static/favicon.png');
+  const last = page.locator('article .preview').last();
+  let requests = 0;
+  await page.route('**/image/**', (route) => {
+    if (route.request().url().includes('/41023_p0_')) requests++;
+    return route.fulfill({ body: icon, contentType: 'image/png' });
+  });
+  await page.goto('/');
+  await expect(page.locator('article')).toHaveCount(24);
+  await page.waitForFunction(() => Object.keys(localStorage).some((k) => k.startsWith('jindan:2:')));
+  await expect(last).not.toBeInViewport();
+  const before = await last.boundingBox();
+  expect(requests).toEqual(0);
+  await last.scrollIntoViewIfNeeded();
+  await expect
+    .poll(() =>
+      last
+        .locator('img')
+        .evaluateAll((images) => images.some((img) => (img as HTMLImageElement).naturalWidth > 0)),
+    )
+    .toBe(true);
+  expect(requests).toEqual(1);
+  expect((await last.boundingBox())!.height).toBeCloseTo(before!.height, 0);
+});
+
+test.describe('without client scripts', () => {
+  test.use({ javaScriptEnabled: false });
+  test('all ranked cards still link to their artwork and render a thumbnail', async ({ page }) => {
+    const icon = readFileSync('static/favicon.png');
+    await page.route('**/image/**', (route) => route.fulfill({ body: icon, contentType: 'image/png' }));
+    await page.goto('/');
+    await expect(page.locator('article .preview img')).toHaveCount(24);
+    await expect(page.locator('article .preview').last()).toHaveAttribute('href', '/pic/41023');
+    await expect(page.locator('article .preview img').last()).toBeVisible();
+  });
+});

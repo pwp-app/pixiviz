@@ -20,7 +20,7 @@ export const panoramic = (items: Artwork[]) => items.filter(landscape).sort((a, 
 
 // Favor panoramic pieces from different creators. The seed is selected from
 // the current ranking, so neither the cover nor the recommendation is pinned.
-export function featured(recommended: Artwork[], ranked: Artwork[]) {
+export function covers(recommended: Artwork[], ranked: Artwork[] = []) {
   const seen = new Set<number>();
   const authors = new Set<number>();
   const picks: Artwork[] = [];
@@ -35,7 +35,11 @@ export function featured(recommended: Artwork[], ranked: Artwork[]) {
     }
     if (picks.length === 5) break;
   }
-  return picks.map((item) => ({
+  return picks;
+}
+
+export function featured(recommended: Artwork[], ranked: Artwork[]) {
+  return covers(recommended, ranked).map((item) => ({
     id: item.id,
     title: item.title,
     artist: item.user.name,
