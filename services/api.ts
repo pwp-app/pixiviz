@@ -41,7 +41,7 @@ const DB: Database = {
   },
 };
 function tokenKey() {
-  if (process.env.TOKEN_ENCRYPTION_KEY || !process.env.PIXIV_REFRESH_TOKEN)
+  if (process.env.TOKEN_ENCRYPTION_KEY || (!process.env.PIXIV_REFRESH_TOKEN && !process.env.PIXIV_TOKEN_POOL))
     return process.env.TOKEN_ENCRYPTION_KEY;
   const path = join(root, 'oauth.key');
   try {

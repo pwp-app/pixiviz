@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { api } from '../core/pixiv/api';
 import { appUrl } from '../core/pixiv/app';
-import { accessToken, type Credentials } from '../core/pixiv/token';
+import { accessToken, hasPixivAuth, type Credentials } from '../core/pixiv/token';
 import { parseQuery } from '../core/pixiv/query';
 import { fetchWeb } from '../core/pixiv/web';
 import { art, database, local, mock } from './fixtures';
@@ -131,6 +131,28 @@ test('failed rotation keeps the last good token, observes cooldown and does not 
   await assert.rejects(accessToken({ PIXIV_ACCESS_TOKEN: 'x' }, 'x'), /authorization_expired/);
 });
 
+test('guest requests identify this client and never expose an upstream denial page', async (t) => {
+  const log = t.mock.method(console, 'warn', () => {});
+  const response = await api(local('/v1/illust/search?word=privatequery'), {
+    request: mock((url, init) => {
+      assert.equal(url.hostname, 'www.pixiv.net');
+      const headers = new Headers(init.headers);
+      assert.match(headers.get('user-agent') || '', /^Pixiviz\//);
+      assert.equal(headers.has('authorization'), false);
+      return new Response('internal diagnostic', {
+        status: 403,
+        headers: { 'content-type': 'text/html; charset=utf-8' },
+      });
+    }),
+  });
+  assert.equal(response.status, 403);
+  assert.deepEqual(await response.json(), { error: 'unavailable' });
+  assert.deepEqual(
+    log.mock.calls.map((c) => c.arguments),
+    [['provider-denied', 'www.pixiv.net', 'html']],
+  );
+});
+
 test('auto mode does not change provider on a denial, deletion or rate limit', async () => {
   for (const status of [403, 404, 429]) {
     const hosts: string[] = [];
@@ -183,4 +205,276 @@ test('guest discovery paginates using integer IDs, safe mode and bounded GET ret
       return Response.json({ body: { illustManga: { data: [], lastPage: 1 } } });
     }),
   });
+});
+
+const pooled = (members: object[]) => ({
+  PIXIV_MODE: 'app',
+  API_STORAGE: 'off',
+  PIXIV_TOKEN_POOL: JSON.stringify(members),
+});
+const memberA = { id: 'first', accessToken: 'value-one' };
+const memberB = { id: 'second', accessToken: 'value-two' };
+const detailRequest = (env: Credentials) => api(local('/v1/illust/detail?id=42'), env);
+const authorized = (init: RequestInit) => new Headers(init.headers).get('authorization');
+const okDetail = () => Response.json({ illust: art(42) });
+const rotationSettings = {
+  PIXIV_CLIENT_ID: credentials.PIXIV_CLIENT_ID,
+  PIXIV_CLIENT_SECRET: credentials.PIXIV_CLIENT_SECRET,
+  PIXIV_HASH_SECRET: credentials.PIXIV_HASH_SECRET,
+  TOKEN_ENCRYPTION_KEY: credentials.TOKEN_ENCRYPTION_KEY,
+};
+
+test('invalid token pool configurations fail closed before any app or guest request', async () => {
+  let sent = 0;
+  const request = mock(() => {
+    sent++;
+    return okDetail();
+  });
+  assert.equal(hasPixivAuth({}), false);
+  assert.equal(hasPixivAuth({ ...pooled([memberA]) }), true);
+  assert.equal(
+    hasPixivAuth(pooled(Array.from({ length: 16 }, (_, i) => ({ id: 'a' + i, accessToken: 'access-' + i })))),
+    true,
+  );
+  const invalid = [
+    { PIXIV_TOKEN_POOL: '{"private-value"' },
+    { ...pooled([memberA]), PIXIV_ACCESS_TOKEN: 'legacy' },
+    pooled([]),
+    pooled([{ id: 'bad id', accessToken: 'secret' }]),
+    pooled([{ id: 'a' }]),
+    pooled([{ id: 'a', accessToken: 'secret', other: 'unknown' }]),
+    pooled([{ id: 'a', accessToken: 'bad\nvalue' }]),
+    pooled([memberA, { ...memberB, id: memberA.id }]),
+    pooled([memberA, { ...memberB, accessToken: memberA.accessToken }]),
+    pooled([
+      { id: 'a', refreshToken: 'shared' },
+      { id: 'b', refreshToken: 'shared' },
+    ]),
+    pooled([memberA, { id: 'b', refreshToken: 'missing-rotation-keys' }]),
+    pooled(Array.from({ length: 17 }, (_, i) => ({ id: 'a' + i, accessToken: 'value-' + i }))),
+  ];
+  for (const config of invalid) {
+    const result = await api(local('/v1/illust/detail?id=42'), { ...config, PIXIV_MODE: 'auto', request });
+    assert.equal(result.status, 503);
+    assert.deepEqual(await result.json(), { error: 'authorization_unavailable' });
+  }
+  assert.equal(sent, 0);
+});
+
+test('the pool distributes reads across independent encrypted leases and retains single-account rotations', async (t) => {
+  const { DB, sqlite } = database(t);
+  const grants: string[] = [],
+    reads: string[] = [];
+  const secretA = credentials.PIXIV_REFRESH_TOKEN,
+    secretB = 'other-secret';
+  const request = mock(async (url, init) => {
+    assert.equal(init.credentials, 'omit');
+    assert.equal(init.redirect, 'manual');
+    assert.doesNotMatch(url.href, /mock|secret|issued|first|second/);
+    const headers = new Headers(init.headers);
+    if (url.hostname === 'oauth.secure.pixiv.net') {
+      assert.equal(authorized(init), null);
+      const token = new URLSearchParams(String(init.body)).get('refresh_token')!;
+      grants.push(token);
+      await new Promise((done) => setTimeout(done, 10));
+      const prefix = token === secretA ? 'one' : 'two';
+      return Response.json({
+        access_token: 'issued-' + prefix,
+        refresh_token: 'rolled-' + prefix,
+        expires_in: 3600,
+      });
+    }
+    assert.equal(url.hostname, 'app-api.pixiv.net');
+    assert.equal(init.body, undefined);
+    reads.push(authorized(init)!);
+    headers.delete('authorization');
+    assert.doesNotMatch(
+      JSON.stringify(Object.fromEntries(headers)),
+      /issued|mock|secret|first|second|rolled/,
+    );
+    return okDetail();
+  });
+  const entries = [
+    { id: 'first', refreshToken: secretA },
+    { id: 'second', refreshToken: secretB },
+  ];
+  const env = { ...pooled(entries), ...rotationSettings, DB, request };
+  const [old, ...responses] = await Promise.all([
+    accessToken({ ...credentials, DB, request }),
+    ...Array.from({ length: 8 }, () => detailRequest(env)),
+  ]);
+  assert.equal(old, 'issued-one');
+  assert.ok(responses.every((r) => r.status === 200));
+  assert.deepEqual(grants.sort(), [secretA, secretB].sort());
+  assert.equal(reads.filter((v) => v === 'Bearer issued-one').length, 4);
+  assert.equal(reads.filter((v) => v === 'Bearer issued-two').length, 4);
+  await detailRequest({ ...env, ...pooled([...entries].reverse()) });
+  assert.equal(grants.length, 2);
+  const rows = sqlite.prepare('SELECT * FROM pixiv_tokens').all();
+  assert.equal(rows.length, 2);
+  assert.ok(rows.every((row) => row.owner === null && row.value));
+  assert.doesNotMatch(JSON.stringify(rows), /mock|secret|issued|rolled|first|second/);
+});
+
+test('only explicit credential rejection permits one failover after refreshing that account', async (t) => {
+  const { DB } = database(t);
+  const visits: string[] = [];
+  let rotate = 0;
+  const env = {
+    ...pooled([{ id: 'primary', refreshToken: 'seed' }, memberB]),
+    ...rotationSettings,
+    DB,
+    request: mock((url, init) => {
+      if (url.hostname === 'oauth.secure.pixiv.net') {
+        visits.push(new URLSearchParams(String(init.body)).get('refresh_token')!);
+        return Response.json({
+          access_token: 'issued-' + ++rotate,
+          refresh_token: 'rolled',
+          expires_in: 3600,
+        });
+      }
+      const token = authorized(init)!;
+      visits.push(token);
+      return token === 'Bearer value-two' ? okDetail() : new Response(null, { status: 401 });
+    }),
+  };
+  assert.equal((await detailRequest(env)).status, 200);
+  assert.deepEqual(visits, ['seed', 'Bearer issued-1', 'rolled', 'Bearer issued-2', 'Bearer value-two']);
+  visits.length = 0;
+  assert.equal((await detailRequest({ ...env })).status, 200);
+  assert.deepEqual(visits, ['Bearer value-two']);
+  const rejected: string[] = [];
+  const denied = await detailRequest({
+    ...pooled([memberA, memberB, { id: 'last', accessToken: 'value-three' }]),
+    request: mock((_url, init) => {
+      rejected.push(authorized(init)!);
+      return Response.json({ error: { message: 'Invalid access token' } }, { status: 400 });
+    }),
+  });
+  assert.equal(denied.status, 503);
+  assert.deepEqual(rejected, ['Bearer value-one', 'Bearer value-two']);
+  assert.deepEqual(await denied.json(), { error: 'authorization_expired' });
+});
+
+test('refresh cooldown keeps unexpired access usable without replaying the failed POST', async (t) => {
+  const { DB } = database(t);
+  let renewals = 0,
+    reads = 0;
+  const env = {
+    ...pooled([{ id: 'main', refreshToken: 'seed' }]),
+    ...rotationSettings,
+    DB,
+    request: mock((url, init) => {
+      if (url.hostname === 'oauth.secure.pixiv.net') {
+        if (++renewals === 1) return Response.json({ access_token: 'still-valid', expires_in: 60 });
+        return new Response(null, { status: 503 });
+      }
+      assert.equal(authorized(init), 'Bearer still-valid');
+      reads++;
+      return okDetail();
+    }),
+  };
+  for (let i = 0; i < 3; i++) assert.equal((await detailRequest({ ...env })).status, 200);
+  assert.equal(renewals, 2);
+  assert.equal(reads, 3);
+});
+
+test('pool-wide throttling survives restart, and shorter deadlines cannot shorten it', async (t) => {
+  const { DB, sqlite } = database(t);
+  let calls = 0;
+  const env = {
+    ...pooled([memberA, memberB]),
+    DB,
+    request: mock(() => {
+      calls++;
+      return new Response(null, { status: 429, headers: { 'retry-after': '240' } });
+    }),
+  };
+  const first = await detailRequest(env);
+  assert.equal(first.status, 429);
+  assert.equal(first.headers.get('retry-after'), '240');
+  assert.equal((await detailRequest({ ...env })).status, 429);
+  sqlite.prepare('UPDATE pixiv_tokens SET retry_at=unixepoch()+10').run();
+  const localLimit = await detailRequest(env);
+  assert.equal(localLimit.status, 429);
+  assert.ok(Number(localLimit.headers.get('retry-after')) >= 235);
+  sqlite.prepare('UPDATE pixiv_tokens SET retry_at=unixepoch()+480').run();
+  const sharedLimit = await detailRequest(env);
+  assert.equal(sharedLimit.status, 429);
+  assert.ok(Number(sharedLimit.headers.get('retry-after')) >= 475);
+  assert.equal(calls, 1);
+});
+
+test('OAuth throttling pauses the whole pool even while an earlier access token remains usable', async (t) => {
+  const { DB } = database(t);
+  const calls: string[] = [];
+  const env = {
+    ...pooled([{ id: 'a', refreshToken: 'seed' }, memberB]),
+    ...rotationSettings,
+    DB,
+    request: mock((url) => {
+      calls.push(url.hostname);
+      if (url.hostname === 'app-api.pixiv.net') return okDetail();
+      if (calls.length === 1) return Response.json({ access_token: 'temporary', expires_in: 60 });
+      return new Response(null, { status: 429, headers: { 'Retry-After': '7200' } });
+    }),
+  };
+  assert.equal((await detailRequest(env)).status, 200);
+  for (let i = 0; i < 2; i++) {
+    const result = await detailRequest({ ...env });
+    assert.equal(result.status, 429);
+    assert.ok(Number(result.headers.get('retry-after')) >= 7195);
+  }
+  assert.deepEqual(calls, ['oauth.secure.pixiv.net', 'app-api.pixiv.net', 'oauth.secure.pixiv.net']);
+});
+
+test('the pool does not switch accounts on restricted content, HTTP denials, transport errors or malformed refreshes', async () => {
+  for (const [status, body] of [
+    [403, { error: 'invalid_token' }],
+    [404, { error: 'invalid_token' }],
+    [429, { error: 'invalid_token' }],
+    [400, { error: 'invalid OAuth access_token parameter' }],
+    [400, { error: 'invalid access token parameter' }],
+    [400, { error: 'invalid_client' }],
+    [200, { isR18: true, error: 'invalid_token' }],
+    [200, { illust: { ...art(42), x_restrict: 1 } }],
+  ] as const) {
+    const tokens: string[] = [];
+    const result = await detailRequest({
+      ...pooled([memberA, memberB]),
+      request: mock((_url, init) => {
+        tokens.push(authorized(init)!);
+        return Response.json(body, { status });
+      }),
+    });
+    assert.equal(result.status, status === 200 ? 403 : status);
+    assert.deepEqual(tokens, ['Bearer value-one']);
+  }
+  const attempts: string[] = [];
+  const result = await detailRequest({
+    ...pooled([memberA, memberB]),
+    request: mock((_url, init) => {
+      attempts.push(authorized(init)!);
+      throw new TypeError('network');
+    }),
+  });
+  assert.equal(result.status, 502);
+  assert.deepEqual(attempts, ['Bearer value-one', 'Bearer value-one']);
+  const { DB, sqlite } = database();
+  try {
+    const hosts: string[] = [];
+    const invalid = await detailRequest({
+      ...pooled([{ id: 'a', refreshToken: 'seed' }, memberB]),
+      DB,
+      ...rotationSettings,
+      request: mock((url) => {
+        hosts.push(url.hostname);
+        return Response.json({ expires_in: 300 });
+      }),
+    });
+    assert.equal(invalid.status, 503);
+    assert.deepEqual(hosts, ['oauth.secure.pixiv.net']);
+  } finally {
+    sqlite.close();
+  }
 });

@@ -11,6 +11,29 @@ export interface Result {
   rejected?: number[];
 }
 
+// Parameter errors can also mention OAuth or access_token. Only recognized
+// rejection codes/messages are sufficient to retry an authenticated read.
+function rejectedCredential(value: unknown) {
+  const fields = isObject(value) ? [value.code, value.reason, value.message] : [value];
+  return fields.some((field) => {
+    if (typeof field !== 'string') return false;
+    const message = field.trim();
+    return (
+      /^(?:invalid_grant|(?:expired|invalid|revoked)[_ ](?:(?:access|refresh)[_ ])?token)[.!]?$/i.test(
+        message,
+      ) ||
+      /^(?:the )?(?:(?:access|refresh)[_ ])?token[_ ](?:is |has )?(?:invalid|expired|revoked)[.!]?$/i.test(
+        message,
+      ) ||
+      /^Error occurred at the OAuth process\. Please check your Access Token\b/i.test(message)
+    );
+  });
+}
+
+function checkEnvelope(json: Record<string, unknown>) {
+  if (restricted(json) || restricted(json.body) || restricted(json.error)) throw new Failure(403, 'filtered');
+}
+
 export async function getJson(env: ReadOptions, url: URL, options: RequestInit = {}, auth = false) {
   const response = await fetchRead(env, url, {
     ...options,
@@ -20,10 +43,17 @@ export async function getJson(env: ReadOptions, url: URL, options: RequestInit =
   });
   if (!response.ok) {
     if (auth && (response.status === 401 || response.status === 400)) {
-      const detail = await limitedText(response, 65536);
-      if (response.status === 401 || /invalid[_ ](?:grant|token)|oauth|access[_ ]token/i.test(detail)) {
-        throw new Failure(503, 'authorization_expired');
+      const detail = response.body ? await limitedText(response, 65536) : '';
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(detail);
+      } catch {
+        parsed = detail;
       }
+      if (isObject(parsed)) checkEnvelope(parsed);
+      if (response.status === 401 || rejectedCredential(isObject(parsed) ? (parsed.error ?? parsed) : parsed))
+        throw new Failure(503, 'authorization_expired');
+      throw new Failure(400, 'invalid_parameters');
     } else void response.body?.cancel();
     throw statusFailure(response);
   }
@@ -35,11 +65,10 @@ export async function getJson(env: ReadOptions, url: URL, options: RequestInit =
     return invalidUpstream();
   }
   if (!isObject(json)) return invalidUpstream();
+  checkEnvelope(json);
   if (json.error) {
-    if (auth && /oauth|access[_ ]token/i.test(JSON.stringify(json.error)))
-      throw new Failure(503, 'authorization_expired');
+    if (auth && rejectedCredential(json.error)) throw new Failure(503, 'authorization_expired');
     throw new Failure(404, 'not_found');
   }
-  if (restricted(json) || restricted(json.body)) throw new Failure(403, 'filtered');
   return json;
 }

@@ -35,7 +35,9 @@ export async function verifyMedia(path: string, env: ReadOptions, signal: AbortS
   const cached = verdicts.get(id);
   if (cached && !cached.allowed && cached.expires > Date.now()) throw new Failure(403, 'filtered');
   if (env.mediaVerdict) {
-    const current = await env.mediaVerdict(id, path).catch(() => undefined);
+    // Only an explicit miss may use the public check. An authorization
+    // error or a path mismatch must not fall through to an ID-only verdict.
+    const current = await env.mediaVerdict(id, path);
     if (current === false) {
       remember(id, false);
       throw new Failure(403, 'filtered');

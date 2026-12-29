@@ -224,3 +224,68 @@ for (const target of ['site', 'api', 'image'] as const) {
     }
   });
 }
+
+test('integrated Worker isolates expired credentials and respects a shared app quota', async (t) => {
+  const config = site();
+  const first = randomBytes(16).toString('hex');
+  const second = randomBytes(16).toString('hex');
+  config.env = {
+    ASSETS: config.env!.ASSETS,
+    DB: { type: 'd1', name: 'local-pool' },
+    API_STORAGE: { type: 'text', value: 'off' },
+    PIXIV_MODE: { type: 'text', value: 'app' },
+    DECISION_MODE: { type: 'text', value: 'off' },
+    PIXIV_TOKEN_POOL: {
+      type: 'text',
+      value: JSON.stringify([
+        { id: 'old', accessToken: first },
+        { id: 'ready', accessToken: second },
+      ]),
+    },
+  };
+  const attempts: string[] = [];
+  const runtime = new Miniflare({
+    cf: false,
+    enableDevRegistry: false,
+    workers: [
+      {
+        config,
+        dev: {
+          outboundService: {
+            type: 'fetcher',
+            handler(request) {
+              const url = new URL(request.url);
+              assert.equal(url.origin, 'https://app-api.pixiv.net');
+              const credential = request.headers.get('authorization');
+              if (credential === 'Bearer ' + first) {
+                attempts.push('expired');
+                return new EdgeResponse(null, { status: 401 });
+              }
+              assert.ok(credential === 'Bearer ' + second);
+              attempts.push(url.pathname);
+              if (url.pathname === '/v2/search/autocomplete') {
+                return EdgeResponse.json({
+                  tags: [{ name: '湖' }, { name: 'hidden', translated_name: 'R18' }],
+                });
+              }
+              return new EdgeResponse(null, { status: 429, headers: { 'retry-after': '7200' } });
+            },
+          },
+        },
+      },
+    ],
+  });
+  t.after(() => runtime.dispose());
+  await runtime.ready;
+  await migrate(runtime, false);
+  const result = await runtime.dispatchFetch(origin + '/v1/search/suggestions?keyword=lake');
+  assert.equal(result.headers.get('x-pixiviz-source'), 'app');
+  assert.deepEqual(await result.json(), ['湖']);
+  for (const mode of ['day', 'week']) {
+    const res = await runtime.dispatchFetch(origin + '/v1/illust/rank?mode=' + mode);
+    assert.equal(res.status, 429);
+    assert.ok(Number(res.headers.get('retry-after')) > 7100);
+    assert.deepEqual(await res.json(), { error: 'rate_limited' });
+  }
+  assert.deepEqual(attempts, ['expired', '/v2/search/autocomplete', '/v1/illust/ranking']);
+});

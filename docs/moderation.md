@@ -2,7 +2,7 @@
 
 ## 可用性和授权
 
-默认 `PIXIV_MODE=auto`。没有 Pixiv 授权时，通过公开排行、详情和检索接口提供访客浏览。上游对未登录的画师名搜索有限制，站点可按 ID 打开画师，名称前缀仅匹配当前推荐库中已收录的创作者。`web` 固定使用公开接口。`app` 仅使用服务端获得授权的 App 接口，联想词仍取自公开接口。
+默认 `PIXIV_MODE=auto`。没有 Pixiv 授权时，通过公开排行、详情和检索接口提供访客浏览。上游对未登录的画师名搜索有限制，站点可按 ID 打开画师，名称前缀仅匹配当前推荐库中已收录的创作者。`web` 固定使用公开接口。`app` 仅使用服务端获得授权的 App 接口，联想词使用 [App 的标签联想接口](https://github.com/upbit/pixivpy/issues/81)，原始标签和翻译均经审核。
 
 参考了 [PixivPy 请求与刷新流程](https://github.com/upbit/pixivpy/blob/master/pixivpy3/api.py)、[App 接口参数](https://github.com/upbit/pixivpy/blob/master/pixivpy3/aapi.py)、[Web RPC 记录](https://github.com/Nandaka/PixivUtil2/wiki/WEB-RPC) 和原 [pixiviz-server](https://github.com/pwp-app/pixiviz-server)。这些是社区记录的协议，随时可能调整。只应连接自己有权使用的上游。网站不接收 Pixiv 登录密码，不提供账号代登。
 
@@ -16,6 +16,22 @@
 数据库中的授权槽由客户端 ID 和初始刷新凭据的摘要选定。更换初始凭据会选择新槽，旧槽需要运营方在核对后清理。直接丢掉加密密钥会导致无法读取最新轮换结果。不要让使用同一刷新凭据的多个实例各自维护一份数据库。
 
 幂等读取对网络中断和部分网关错误最多重试一次。`auto` 在 App 临时故障时可退回公开接口，画师搜索可退回本地索引。403、404 和频率限制均保留原有决定。授权刷新、发信和模型 POST 不会自动重放。
+
+### 多账号授权池
+
+在一体站或独立 API 中设置单个服务端密钥 `PIXIV_TOKEN_POOL`。内容为 JSON 数组，每项对应一个独立授权。以下均为占位符。
+
+```json
+[
+  { "id": "primary", "refreshToken": "<授权 A 的初始刷新凭据>" },
+  { "id": "temporary", "accessToken": "<授权 B 的短期访问凭据>" }
+]
+```
+
+- 支持 1 到 16 项，ID 与凭据都不能重复。不要与单账号 `PIXIV_ACCESS_TOKEN` 或 `PIXIV_REFRESH_TOKEN` 同时设置。仅使用访问凭据时无需客户端密钥。需要自动刷新时，在一体站构建前设置 `PIXIVIZ_SECRETS=PIXIV_TOKEN_POOL,PIXIV_CLIENT_ID,PIXIV_CLIENT_SECRET,PIXIV_HASH_SECRET,TOKEN_ENCRYPTION_KEY`，其他已启用的密钥名称也要保留。密钥值单独交给 Worker。独立 API 的 SQLite 卷会在首次使用时生成本地加密密钥，也可通过环境显式提供。
+- 账号按健康状态轮询。只有明确的授权失效才允许在同次请求中尝试另一个账号一次。内容拒绝、删除、网络失败都不会触发切号。429 会暂停整个池，按上游 `Retry-After` 等待，缺失时默认 60 秒。D1 或 SQLite 在实例间共享冷却期限。
+- 把既有单账号纳入池时保留相同的客户端、初始刷新凭据、数据库和加密密钥，以复用最近一次成功的轮换。增删成员时更新整个密钥数组。移除成员后妥善撤销旧授权，旧密文在确认不再需要后单独清理。
+- 旧版 Egg 服务的请求路径和每 45 分钟的定时任务都可能触发轮换。先核对 Redis 中短期访问授权是否仍有效。可以用仅含短期授权的隔离配置验证 `PIXIV_MODE=app`，配合 `API_STORAGE=off` 运行 `npm run smoke -- --api http://127.0.0.1:5173 --require-live-app`，将地址换成隔离实例地址。该选项会拒绝来自访客接口或缓存的结果，并检查图片和搜索等接口。正式交接前，暂停同一账号所有旧刷新写入者并等在途请求完成，核对持久卷中最新的刷新凭据。不要让两套独立数据库同时接管相同授权，也不要把密钥写入公开配置、仓库、日志或命令历史。
 
 ## 公开接口
 

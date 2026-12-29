@@ -1,8 +1,10 @@
 import { createHash, createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { Buffer } from 'node:buffer';
-import { plain, positive, record } from '../contracts';
+import { positive, record } from '../contracts';
 import { Failure, failure, type ReadOptions } from '../http';
 import { getJson } from './upstream';
+import { refreshSlot, readPool, validToken, type Pool } from './pool';
+export { hasPixivAuth } from './pool';
 
 // Deliberately a tiny subset of D1, also implemented by the standalone SQLite adapter.
 export interface Database {
@@ -16,6 +18,7 @@ export interface Database {
 }
 
 export interface Credentials extends ReadOptions {
+  PIXIV_TOKEN_POOL?: string;
   PIXIV_ACCESS_TOKEN?: string;
   PIXIV_REFRESH_TOKEN?: string;
   PIXIV_CLIENT_ID?: string;
@@ -99,12 +102,13 @@ async function refreshToken(env: Credentials, refresh: string): Promise<Token> {
     true,
   );
   const data = record(result.response ?? result);
-  const access = plain(data.access_token, 8192);
+  const access = data.access_token;
+  const nextRefresh = data.refresh_token ?? refresh;
   const ttl = positive(data.expires_in);
-  if (!access || ttl < 30) throw expired();
+  if (!validToken(access) || !validToken(nextRefresh) || ttl < 30) throw unavailable();
   return {
     access,
-    refresh: plain(data.refresh_token, 8192) || refresh,
+    refresh: nextRefresh,
     expires: seconds() + Math.min(ttl, 86400),
   };
 }
@@ -121,7 +125,7 @@ export async function accessToken(env: Credentials, rejected?: string): Promise<
   const db = env.DB;
   const key = Buffer.from(env.TOKEN_ENCRYPTION_KEY || '', 'base64');
   if (!db || key.length !== 32) throw unavailable();
-  const slot = createHash('sha256').update([env.PIXIV_CLIENT_ID, initial].join(':')).digest('hex');
+  const slot = refreshSlot(env, initial);
   const owner = crypto.randomUUID();
   const read = () =>
     db.prepare('SELECT value,retry_at,lease_until FROM pixiv_tokens WHERE id=?').bind(slot).first<Row>();
@@ -161,7 +165,8 @@ export async function accessToken(env: Credentials, rejected?: string): Promise<
             .prepare('UPDATE pixiv_tokens SET lease_until=0,owner=NULL,retry_at=? WHERE id=? AND owner=?')
             .bind(seconds() + cooldown, slot, owner)
             .run();
-          if (previous && valid && previous.expires > seconds()) return previous.access;
+          if (error.status >= 500 && previous && valid && previous.expires > seconds())
+            return previous.access;
           throw error;
         }
       }
@@ -170,4 +175,95 @@ export async function accessToken(env: Credentials, rejected?: string): Promise<
     await new Promise((resolve) => setTimeout(resolve, Math.min(100 + attempt * 50, 500)));
   }
   throw unavailable();
+}
+
+const rateLimit = 'pool-rate-limit';
+
+async function available(env: Credentials, pool: Pool) {
+  const time = seconds();
+  const retry = new Map<string, number>();
+  if (env.DB) {
+    const slots = [
+      rateLimit,
+      ...pool.accounts.flatMap((a) => (a.refreshToken ? [a.slot, a.blocked] : [a.slot])),
+    ];
+    const { results } = await env.DB.prepare(
+      'SELECT id,retry_at,value FROM pixiv_tokens WHERE id IN (SELECT value FROM json_each(?)) AND retry_at>?',
+    )
+      .bind(JSON.stringify(slots), time)
+      .all<{ id: string; retry_at: number; value: string | null }>();
+    for (const row of results) {
+      // A failed early renewal only pauses refresh. Keep serving a valid
+      // access token unless the API explicitly rejected it (blocked row).
+      if (
+        row.value &&
+        open(row.value, Buffer.from(env.TOKEN_ENCRYPTION_KEY || '', 'base64'), row.id).expires > time
+      )
+        continue;
+      retry.set(row.id, row.retry_at);
+    }
+  }
+  // A longer deadline can arrive while the database read is in flight.
+  for (const [slot, until] of pool.cooldowns) retry.set(slot, Math.max(until, retry.get(slot) || 0));
+  const deadline = retry.get(rateLimit) || 0;
+  if (deadline > time) throw new Failure(429, 'rate_limited', deadline - time);
+  const until = (a: Pool['accounts'][number]) => Math.max(retry.get(a.slot) || 0, retry.get(a.blocked) || 0);
+  const healthy = pool.accounts.filter((a) => until(a) <= time);
+  if (!healthy.length)
+    throw new Failure(503, 'authorization_cooldown', Math.min(...pool.accounts.map(until)) - time);
+  return healthy;
+}
+
+async function cooldown(env: Credentials, pool: Pool, slot: string, duration: number) {
+  const until = Math.max(pool.cooldowns.get(slot) || 0, seconds() + duration);
+  pool.cooldowns.set(slot, until);
+  if (env.DB) {
+    await env.DB.prepare(
+      'INSERT INTO pixiv_tokens(id,retry_at) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET retry_at=excluded.retry_at ' +
+        'WHERE pixiv_tokens.retry_at<excluded.retry_at',
+    )
+      .bind(slot, until)
+      .run();
+  }
+}
+
+// The callback includes any refresh and one retry on the *same* account.
+// Only an explicit credential rejection can move this request to a second
+// account. Throttling applies to the whole pool, including the next request.
+export async function withPixivAccount<T>(
+  env: Credentials,
+  run: (selected: Credentials) => Promise<T>,
+): Promise<T> {
+  const pool = readPool(env);
+  if (!pool) return run(env);
+  let healthy = await available(env, pool);
+  for (let attempt = 0; ; attempt++) {
+    const account = healthy.find((a) => pool.accounts.indexOf(a) >= pool.cursor) ?? healthy[0];
+    pool.cursor = (pool.accounts.indexOf(account) + 1) % pool.accounts.length;
+    try {
+      return await run({
+        DB: env.DB,
+        request: env.request,
+        PIXIV_CLIENT_ID: env.PIXIV_CLIENT_ID,
+        PIXIV_CLIENT_SECRET: env.PIXIV_CLIENT_SECRET,
+        PIXIV_HASH_SECRET: env.PIXIV_HASH_SECRET,
+        PIXIV_USER_AGENT: env.PIXIV_USER_AGENT,
+        TOKEN_ENCRYPTION_KEY: env.TOKEN_ENCRYPTION_KEY,
+        PIXIV_ACCESS_TOKEN: account.accessToken,
+        PIXIV_REFRESH_TOKEN: account.refreshToken,
+      });
+    } catch (cause) {
+      const error = failure(cause);
+      if (error.status === 429) {
+        // Preserve the provider's 429 if D1 is unavailable. The local deadline
+        // is set before attempting to persist the shared deadline.
+        await cooldown(env, pool, rateLimit, error.retry || 60).catch(() => {});
+        throw error;
+      }
+      if (error.code !== 'authorization_expired') throw error;
+      await cooldown(env, pool, account.blocked, 900);
+      if (attempt || healthy.length < 2) throw error;
+      healthy = await available(env, pool);
+    }
+  }
 }

@@ -187,6 +187,25 @@ test('reject metadata from both API families, including the parent envelope and 
   });
   assert.deepEqual(await suggestions.json(), ['lake']);
   assert.equal(suggestions.headers.get('cache-control'), 'private, no-store');
+  const appSuggestions = await api(local('/v1/search/suggestions?keyword=lake'), {
+    PIXIV_MODE: 'app',
+    PIXIV_TOKEN_POOL: JSON.stringify([{ id: 'first', accessToken: 'authorized-test' }]),
+    request: mock((url, options) => {
+      assert.equal(url.origin + url.pathname, 'https://app-api.pixiv.net/v2/search/autocomplete');
+      assert.equal(url.searchParams.get('word'), 'lake');
+      assert.equal(new Headers(options.headers).get('authorization'), 'Bearer authorized-test');
+      return Response.json({
+        tags: [
+          { name: '湖', translated_name: 'lake' },
+          { name: '湖', translated_name: 'lake' },
+          { name: 'hidden', translated_name: 'R-18' },
+          { name: 'restricted', x_restrict: 1 },
+        ],
+      });
+    }),
+  });
+  assert.equal(appSuggestions.headers.get('x-pixiviz-source'), 'app');
+  assert.deepEqual(await appSuggestions.json(), ['湖']);
 });
 
 test('stored and failover responses retain provenance but cannot override policy or substitute media', () => {

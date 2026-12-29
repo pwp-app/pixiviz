@@ -93,8 +93,15 @@ export async function limitedText(input: Request | Response, max: number) {
 export function statusFailure(response: Response) {
   const status = response.status;
   if (status === 429) {
-    const seconds = Math.ceil(Number(response.headers.get('retry-after')));
-    return new Failure(429, 'rate_limited', Math.min(3600, seconds > 0 ? seconds : 60));
+    const raw = response.headers.get('retry-after')?.trim() || '';
+    // HTTP permits delay-seconds and an absolute HTTP-date. Never truncate a
+    // daily provider quota to the former one-hour ceiling.
+    const seconds = /^\d+$/.test(raw)
+      ? Number(raw)
+      : /^[a-z]{3}, /i.test(raw)
+        ? Math.ceil((Date.parse(raw) - Date.now()) / 1000)
+        : NaN;
+    return new Failure(429, 'rate_limited', Number.isSafeInteger(seconds) && seconds > 0 ? seconds : 60);
   }
   if (status === 404 || status === 410) return new Failure(404, 'not_found');
   if (status === 403) return new Failure(403, 'unavailable');
@@ -106,12 +113,23 @@ export function statusFailure(response: Response) {
 export async function fetchRead(env: ReadOptions, input: URL | string, options: RequestInit, wait = 5000) {
   const send = env.request ?? fetch;
   if (options.method && !['GET', 'HEAD'].includes(options.method)) return send(input, options);
+  // Make the public User-Agent explicit across Node and Workers.
+  // Identify our public client without forwarding a visitor's browser headers.
+  const headers = new Headers(options.headers);
+  if (!headers.has('user-agent'))
+    headers.set('user-agent', 'Pixiviz/2.0 (+https://github.com/pwp-app/pixiviz)');
   for (let attempt = 0; ; attempt++) {
     const controller = new AbortController();
     const deadline = setTimeout(() => controller.abort(new DOMException('Timed out', 'TimeoutError')), wait);
     const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal;
     try {
-      const result = await send(input, { ...options, signal });
+      const result = await send(input, { ...options, headers, signal });
+      if (result.status === 403) {
+        // Distinguish an HTML edge denial from a provider API response.
+        // Keep paths, search queries, request headers and response bodies out of logs.
+        const html = result.headers.get('content-type')?.startsWith('text/html');
+        console.warn('provider-denied', new URL(input).hostname, html ? 'html' : 'other');
+      }
       if (attempt || ![502, 503, 504].includes(result.status) || result.headers.has('retry-after'))
         return result;
       void result.body?.cancel();

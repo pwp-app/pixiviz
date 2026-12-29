@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { Failure, failure, readOnly } from '../http';
 import type { Artwork, Gallery, Payload } from '../contracts';
 import { fetchApp } from './app';
+import { hasPixivAuth } from './token';
 import { parseQuery, type Query } from './query';
 import { decisionPolicy, reviewSearch, screen, type DecisionEnv } from './decisions';
 import { excludeWithdrawn, indexWorks, recommend, searchArtists, withdraw } from './catalog';
@@ -47,7 +48,7 @@ async function readCache(archive: Archive | undefined, key: string, q: Query): P
 }
 
 async function resolve(q: Query, env: ApiEnv, mode: string) {
-  if (mode === 'web' || q.route === 'search/suggestions') return fetchWeb(q, env);
+  if (mode === 'web') return fetchWeb(q, env);
   try {
     return await fetchApp(q, env);
   } catch (cause) {
@@ -84,7 +85,8 @@ function response(entry: { data: Payload; source: string }, cache: string, local
 export function activePolicy(env: ApiEnv) {
   const mode = env.PIXIV_MODE || 'auto';
   if (!['app', 'auto', 'web'].includes(mode)) throw new Failure(503, 'invalid_provider');
-  const effective = mode === 'auto' && !env.PIXIV_ACCESS_TOKEN && !env.PIXIV_REFRESH_TOKEN ? 'web' : mode;
+  const authorized = mode !== 'web' && hasPixivAuth(env);
+  const effective = mode === 'auto' && !authorized ? 'web' : mode;
   return { effective, policy: policyHash + '/4/' + effective + '/' + decisionPolicy(env) };
 }
 
