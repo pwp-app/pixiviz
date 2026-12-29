@@ -6,16 +6,18 @@ import { validPath } from '../images';
 const forwarded = ['etag', 'last-modified', 'accept-ranges', 'content-range', 'content-length'];
 const limit = 128 * 1024 * 1024;
 
-export function imageProxy(request: Request, env: ReadOptions & { previews?: PreviewCache } = {}) {
+export function imageProxy(
+  request: Request,
+  env: ReadOptions & { previews?: PreviewCache; imageNode?: string } = {},
+) {
   return readOnly(request, env, async (url) => {
     if (url.pathname === '/image/health') return Response.json({ ok: true, service: 'image-proxy' });
     if (!url.pathname.startsWith('/image/')) throw new Failure(404, 'not_found');
     const path = url.pathname.slice('/image'.length);
     if (!validPath(path) || url.search) throw new Failure(400, 'invalid_image');
-    const headers = new Headers({
-      Referer: 'https://www.pixiv.net/',
-      'Accept-Encoding': 'identity',
-    });
+    const headers = new Headers({ 'Accept-Encoding': 'identity' });
+    if (env.imageNode) headers.set('Origin', url.origin);
+    else headers.set('Referer', 'https://www.pixiv.net/');
     const range = request.headers.get('range');
     if (range && !/^bytes=(?:\d{1,14}-\d{0,14}|-\d{1,14})$/.test(range)) {
       throw new Failure(416, 'invalid_range');
@@ -32,7 +34,7 @@ export function imageProxy(request: Request, env: ReadOptions & { previews?: Pre
     }
     const upstream = await fetchRead(
       env,
-      'https://i.pximg.net' + path,
+      (env.imageNode ? env.imageNode + '/image' : 'https://i.pximg.net') + path,
       {
         headers,
         method: request.method,

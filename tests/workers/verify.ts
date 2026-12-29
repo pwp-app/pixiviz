@@ -309,3 +309,139 @@ test('integrated Worker isolates expired credentials and respects a shared app q
   }
   assert.deepEqual(attempts, ['expired', '/v2/search/autocomplete', '/v1/illust/ranking']);
 });
+
+test('integrated Worker rechecks public node data and forwards only directory-approved requests', async (t) => {
+  const edge = 'https://edge.example.org';
+  const preview = '/image' + master(safe);
+  const config = site();
+  config.env = {
+    ASSETS: config.env!.ASSETS,
+    DB: { type: 'd1', name: 'local-public-node' },
+    API_STORAGE: { type: 'text', value: 'd1' },
+    DECISION_MODE: { type: 'text', value: 'off' },
+    PUBLIC_NODE: { type: 'text', value: edge },
+  };
+  const outbound: URL[] = [];
+  const leaked: string[] = [];
+  const headers = {
+    authorization: 'Bearer private-marker',
+    cookie: 'session=private-marker',
+    'x-pixiviz': 'private-marker',
+    referer: origin + '/history?private-marker',
+  };
+  const runtime = new Miniflare({
+    cf: false,
+    enableDevRegistry: false,
+    workers: [
+      {
+        config,
+        dev: {
+          outboundService: {
+            type: 'fetcher',
+            handler(request) {
+              const url = new URL(request.url);
+              outbound.push(url);
+              request.headers.forEach((value, name) => {
+                if (
+                  ['cookie', 'authorization', 'x-pixiviz'].includes(name) ||
+                  value.includes('private-marker')
+                )
+                  leaked.push(name);
+              });
+              if (request.method !== 'GET') return new EdgeResponse(null, { status: 405 });
+              if (url.origin === edge) {
+                if (request.headers.get('origin') !== origin) return new EdgeResponse(null, { status: 403 });
+                const cors = { 'access-control-allow-origin': origin };
+                if (url.pathname === '/v1/illust/rank') {
+                  if (url.searchParams.get('mode') === 'week')
+                    return new EdgeResponse('<h1>private rejection</h1>', {
+                      status: 403,
+                      headers: { 'content-type': 'text/html' },
+                    });
+                  return EdgeResponse.json(
+                    {
+                      illusts: [
+                        { ...art(safe), privateField: 'untrusted' },
+                        { ...art(hidden), x_restrict: 1 },
+                        art(hidden + 1, { tags: [{ name: 'R18' }] }),
+                      ],
+                      has_more: false,
+                    },
+                    { headers: cors },
+                  );
+                }
+                if (url.pathname === '/v1/illust/detail' && url.searchParams.get('id') === String(safe))
+                  return EdgeResponse.json({ illust: art(safe) }, { headers: cors });
+                if (url.pathname === preview)
+                  return new EdgeResponse('jpg', {
+                    headers: {
+                      'content-type': 'image/jpeg',
+                      'content-length': '3',
+                      'set-cookie': 'ignore=value',
+                    },
+                  });
+              }
+              if (url.origin === 'https://www.pixiv.net' && url.pathname === '/ranking.php')
+                return EdgeResponse.json({ date: '20261210', contents: [art(78001)] });
+              return new EdgeResponse(null, { status: 404 });
+            },
+          },
+        },
+      },
+    ],
+  });
+  t.after(() => runtime.dispose());
+  await runtime.ready;
+  const db = await migrate(runtime, false);
+  const publish = (revision: number, nodes: string[]) =>
+    db
+      .prepare('INSERT INTO site_config(revision,payload) VALUES(?,?)')
+      .bind(revision, JSON.stringify({ services: { api: nodes, images: nodes } }))
+      .run();
+  const get = (path: string) => runtime.dispatchFetch(origin + path, { headers });
+  const targets = () => outbound.splice(0).map((url) => url.origin + url.pathname);
+  await publish(1, [edge]);
+
+  const live = await get(rank);
+  assert.equal(live.status, 200);
+  const list = (await live.json()) as { illusts: { id: number }[] };
+  assert.deepEqual(
+    list.illusts.map((item) => item.id),
+    [safe],
+  );
+  assert.doesNotMatch(JSON.stringify(list), /untrusted|privateField/);
+  assert.equal(outbound[0].searchParams.get('mode'), 'day');
+  assert.deepEqual(targets(), [edge + '/v1/illust/rank']);
+  const warm = await get(rank);
+  assert.equal(warm.headers.get('x-pixiviz-cache'), 'hit');
+  assert.deepEqual(await warm.json(), list);
+  assert.deepEqual(targets(), []);
+
+  const denied = await get('/v1/illust/rank?mode=week');
+  assert.equal(denied.status, 403);
+  assert.doesNotMatch(await denied.text(), /private rejection/);
+  assert.deepEqual(targets(), [edge + '/v1/illust/rank']);
+  const blocked = await get('/v1/illust/search?word=R18');
+  assert.equal(blocked.status, 403);
+  assert.equal(((await blocked.json()) as { error: string }).error, 'filtered');
+  assert.deepEqual(targets(), []);
+
+  const image = await get(preview);
+  assert.equal(image.status, 200);
+  assert.equal(image.headers.get('set-cookie'), null);
+  assert.equal(await image.text(), 'jpg');
+  // A fresh, locally reviewed card can authorize this exact preview without another detail read.
+  const calls = targets();
+  assert.deepEqual(
+    calls,
+    calls.length === 1 ? [edge + preview] : [edge + '/v1/illust/detail', edge + preview],
+  );
+
+  // Removing the directory grant leaves the site's existing provider in charge.
+  await publish(2, []);
+  const direct = await get('/v1/illust/rank?mode=month');
+  assert.equal(direct.status, 200);
+  assert.equal(direct.headers.get('x-pixiviz-source'), 'web');
+  assert.deepEqual(targets(), ['https://www.pixiv.net/ranking.php']);
+  assert.deepEqual(leaked, []);
+});

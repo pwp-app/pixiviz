@@ -9,6 +9,7 @@ declare global {
       ARCHIVE?: R2Bucket;
       EMAIL?: SendEmail;
       PUBLIC_DIRECTORY?: string;
+      PUBLIC_NODE?: string;
       JINDAN_MIRRORS?: string;
       SPONSOR_API?: string;
     }

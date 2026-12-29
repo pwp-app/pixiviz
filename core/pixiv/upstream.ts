@@ -3,7 +3,7 @@ import { isObject, type Artwork, type Payload } from '../contracts';
 import { restricted } from '../safety/metadata';
 import { invalidUpstream } from './normalize';
 
-export type Provider = 'web' | 'app';
+export type Provider = 'web' | 'app' | 'node';
 export interface Result {
   data: Payload;
   source: Provider;

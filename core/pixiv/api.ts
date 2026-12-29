@@ -17,6 +17,7 @@ export interface ApiEnv extends DecisionEnv, StorageEnv {
   PIXIV_MODE?: string;
   SEARCH_DISABLED?: string;
   RECOMMENDATIONS?: string;
+  publicSource?: { origin: string; read: (query: Query) => Promise<Result> };
 }
 type Entry = Pick<Result, 'data' | 'source'> & { created: number };
 
@@ -37,7 +38,7 @@ async function readCache(archive: Archive | undefined, key: string, q: Query): P
       !Number.isSafeInteger(cached.created) ||
       cached.created > Date.now() ||
       Date.now() - cached.created >= 86400000 ||
-      !['web', 'app'].includes(cached.source)
+      !['web', 'app', 'node'].includes(cached.source)
     )
       return;
     const data = restorePublic(q, cached.data);
@@ -48,6 +49,7 @@ async function readCache(archive: Archive | undefined, key: string, q: Query): P
 }
 
 async function resolve(q: Query, env: ApiEnv, mode: string) {
+  if (env.publicSource) return env.publicSource.read(q);
   if (mode === 'web') return fetchWeb(q, env);
   try {
     return await fetchApp(q, env);
@@ -83,6 +85,11 @@ function response(entry: { data: Payload; source: string }, cache: string, local
 }
 
 export function activePolicy(env: ApiEnv) {
+  if (env.publicSource)
+    return {
+      effective: 'node',
+      policy: policyHash + '/4/node/' + env.publicSource.origin + '/' + decisionPolicy(env),
+    };
   const mode = env.PIXIV_MODE || 'auto';
   if (!['app', 'auto', 'web'].includes(mode)) throw new Failure(503, 'invalid_provider');
   const authorized = mode !== 'web' && hasPixivAuth(env);
@@ -181,7 +188,12 @@ export async function query(q: Query, env: ApiEnv, client = '') {
       }
       if (cached) await archive?.delete(key).catch(() => {});
     }
-    if (stage === 'upstream' && (error.status >= 500 || error.status === 429)) {
+    if (
+      stage === 'upstream' &&
+      (!env.publicSource ||
+        !/^(?:authorization_|moderation_|search_disabled|rate_limited)/.test(error.code)) &&
+      (error.status >= 500 || error.status === 429)
+    ) {
       if (cached) return response(cached, 'stale', local);
       if (local.length) return recommendations(false);
       if (names && effective === 'auto' && error.status >= 500 && !error.code.startsWith('moderation_'))
