@@ -271,13 +271,19 @@
                 items={[
                   { value: '', text: '自动选择' },
                   { value: 'local', text: '优先本站' },
-                  ...(app.config.services[key] || []).map((node) => ({ value: node, text: node })),
+                  ...(app.config.services[key] || []).map((node) => {
+                    const status = app.nodeStatus(key, node);
+                    const note = status === 'cooldown' ? '暂不可用' : status != null ? `${status} ms` : '';
+                    return { value: node, text: note ? `${node}  ${note}` : node };
+                  }),
                 ]}
                 onchange={(choice) => app.choose(key, choice)}
               />
             </div>
           {/each}
-          <p class="help">自动模式会按站点配置依次尝试可用节点。账号与同步始终只连接本站。</p>
+          <p class="help">
+            有多个节点时，自动模式会优先选择响应快的节点，暂时跳过连接失败的节点。账号与同步始终只连接本站。
+          </p>
           <div class="actions">
             <small class="muted">Jindan 配置版本 {app.config.revision}</small>
             <button class="link" onclick={() => app.refresh()}>刷新配置</button>

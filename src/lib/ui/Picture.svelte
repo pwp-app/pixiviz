@@ -1,6 +1,8 @@
 <script lang="ts">
   import Broken from '@lucide/svelte/icons/image-off';
+  import { untrack } from 'svelte';
   import { proxyPaths } from '#core/images.ts';
+  import { nodes, terminal } from '#lib/client/nodes.ts';
   import { context } from '#lib/client/site.svelte.ts';
 
   let {
@@ -29,18 +31,41 @@
     onfail?: () => void;
   } = $props();
   const app = context();
-  let paths = $derived(
-    local ? [src] : [...new Set([...proxyPaths(src, app.images), ...proxyPaths(fallback, app.images)])],
-  );
+  const choice = $derived(app.choices.images);
   let failed = $state.raw<string[]>([]);
-  let current = $derived(paths.find((path) => !failed.includes(path)));
+  let denied = $state('');
+  let current = $derived.by(() => {
+    const available = (path: string) => !failed.includes(path);
+    if (local) return available(src) ? src : undefined;
+    if (src && denied === src) return;
+    // Sample the latest ranking on reveal, error or explicit user choice.
+    // A periodic directory refresh must not restart in-flight or loaded images.
+    const origins = defer
+      ? app.images
+      : nodes(
+          untrack(() => app.config),
+          'images',
+          choice,
+        );
+    return proxyPaths(src, origins).find(available) ?? proxyPaths(fallback, origins).find(available);
+  });
   function next(path: string) {
     if (failed.includes(path)) return;
+    // Image errors can be opaque across origins. Never treat them as a
+    // node-wide outage. Stop on an explicit refusal when the status is visible.
+    const resource = performance.getEntriesByName(new URL(path, location.href).href, 'resource').at(-1) as
+      PerformanceResourceTiming | undefined;
+    if (terminal(resource?.responseStatus ?? 0)) denied = src;
     failed = [...failed, path];
     if (!current) onfail?.();
   }
-  function check(img: HTMLImageElement, path: string) {
-    if (img.complete && !img.naturalWidth) next(path);
+  function observe(img: HTMLImageElement, path: string) {
+    // A declarative onerror emits inline SSR code, blocked by script-src-attr.
+    // Also handle errors that occurred before hydration installed the listener.
+    const error = () => next(path);
+    img.addEventListener('error', error);
+    if (img.complete && !img.naturalWidth) error();
+    return () => img.removeEventListener('error', error);
   }
 </script>
 
@@ -69,8 +94,7 @@
         style:object-position={position}
         referrerpolicy="no-referrer"
         src={path}
-        {@attach (img) => check(img, path)}
-        onerror={() => next(path)}
+        {@attach (img) => observe(img, path)}
       />
     {/key}
   {/if}

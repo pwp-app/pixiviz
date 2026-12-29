@@ -6,6 +6,7 @@ import { automatic, nodes, publish, type Service } from '#lib/api.ts';
 import { applyTheme, choices, get, readTheme, set, templates, type Theme } from './settings';
 import { UserLibrary } from './library.svelte';
 import { Downloads } from './downloads.svelte';
+import { healthChecks } from './nodes';
 
 export type Panel =
   | 'settings'
@@ -41,8 +42,20 @@ export class AppState {
   theme = $state<Theme>('system');
   templates = $state({ singleFileName: '{title}-{id}', multiFileName: '{title}-{id}-{index}' });
   choices = $state(automatic());
+  #healthVersion = $state(0);
+  // Read the latest ranking for new work, without invalidating every image
+  // in the gallery when a background measurement finishes.
   images = $derived(nodes(this.config, 'images', this.choices.images));
-  files = $derived(nodes(this.config, 'downloads', this.choices.downloads));
+  get files() {
+    return nodes(this.config, 'downloads', this.choices.downloads);
+  }
+  nodeStatus(key: Service, origin: string) {
+    void this.#healthVersion;
+    const paths = this.config.services[key] || [];
+    const choice = this.choices[key];
+    if (paths.length > 1 && choice !== 'local' && !paths.includes(choice))
+      return healthChecks?.status(key, origin);
+  }
   online = $state(true);
   installed = $state(false);
   installEvent = $state.raw<InstallEvent>();
@@ -221,6 +234,7 @@ export class AppState {
   mount() {
     this.#abort = new AbortController();
     const { signal } = this.#abort;
+    if (healthChecks) healthChecks.changed = () => this.#healthVersion++;
     this.#read();
     void this.user.open();
     this.online = navigator.onLine;
@@ -231,12 +245,13 @@ export class AppState {
     void this.#worker(signal);
     void this.checkNotices();
     const wake = () => {
-      if (document.visibilityState !== 'visible') return;
+      if (document.visibilityState !== 'visible') return healthChecks?.stop();
       this.online = navigator.onLine;
       this.now = Date.now();
       void this.checkNotices();
       if (this.theme === 'auto') applyTheme(this.theme);
       if (this.now - this.#last > 60000 || this.config.expiresAt <= this.now) void this.refresh();
+      else publish(this.config, this.choices);
       if (this.online && this.user.ready && (this.user.pending || this.now - this.user.data.syncedAt > 60000))
         void this.user.sync();
     };
@@ -249,7 +264,14 @@ export class AppState {
       },
       { signal },
     );
-    window.addEventListener('offline', () => (this.online = false), { signal });
+    window.addEventListener(
+      'offline',
+      () => {
+        this.online = false;
+        healthChecks?.stop();
+      },
+      { signal },
+    );
     window.addEventListener('storage', () => this.#read(), { signal });
     document.addEventListener('visibilitychange', wake, { signal });
     matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => applyTheme(this.theme), {
@@ -273,6 +295,10 @@ export class AppState {
     );
     return () => {
       clearInterval(timer);
+      if (healthChecks) {
+        healthChecks.stop();
+        healthChecks.changed = undefined;
+      }
       clearTimeout(this.#dismiss);
       this.user.close();
       this.downloads.destroy();

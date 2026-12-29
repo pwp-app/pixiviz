@@ -9,7 +9,7 @@ export const handleFetch: HandleFetch = async ({ event, request, fetch }) => {
   const pending = fetch(request);
   const remote =
     url.origin !== event.url.origin && /^\/v1\/(?:illust|user|ugoira|search)\//.test(url.pathname);
-  const response = remote ? pending.then((result) => nodeResponse(url, result)) : pending;
+  const response = remote ? nodeResponse(url, pending, event.url.origin) : pending;
   if (event.route.id === '/' && url.pathname === '/v1/illust/related') {
     return coverResponse(response, waitUntil);
   }

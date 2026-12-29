@@ -86,6 +86,10 @@ for (const target of ['site', 'api', 'image'] as const) {
                 const url = new URL(request.url);
                 const path = url.pathname;
                 outbound.push(path);
+                if (url.hostname === 'edge.example.org' && path === '/v1/illust/rank') {
+                  // Gateways can return HTML with no CORS headers.
+                  return new EdgeResponse('private rejection', { status: 403 });
+                }
                 if (url.hostname === 'www.pixiv.net' && path === '/ranking.php') {
                   return EdgeResponse.json({
                     date: '20261210',
@@ -181,6 +185,7 @@ for (const target of ['site', 'api', 'image'] as const) {
           assert.ok(html.includes('湖上 ' + safe));
           assert.ok(!html.includes('湖上 ' + hidden));
           assert.ok(html.includes('精选作品'));
+          assert.doesNotMatch(html, /<img\b[^>]*\sonerror=/i);
           assert.ok(!html.includes('湖上 78001'));
           assert.ok(outbound.includes(related));
         } finally {
@@ -208,6 +213,21 @@ for (const target of ['site', 'api', 'image'] as const) {
         const sw = await get('/service-worker.js');
         assert.match(sw.headers.get('content-type') ?? '', /javascript/);
         assert.ok((await sw.text()).length > 500);
+        const edge = 'https://edge.example.org';
+        await db
+          .prepare('INSERT INTO site_config(revision,payload) VALUES(?,?)')
+          .bind(15, JSON.stringify({ services: { images: [edge] } }))
+          .run();
+        const detail = await (await get('/pic/' + safe)).text();
+        assert.match(detail, /property="og:image" content="https:\/\/edge\.example\.org\/image\//);
+        await db
+          .prepare('INSERT INTO site_config(revision,payload) VALUES(?,?)')
+          .bind(16, JSON.stringify({ services: { api: [edge] } }))
+          .run();
+        const rejected = await (await get('/rank')).text();
+        assert.ok(outbound.includes('/v1/illust/rank'));
+        assert.doesNotMatch(rejected, /private rejection|湖上 77001/);
+        assert.ok(rejected.includes('暂时无法展示'));
       }
     }
     if (target !== 'api') {

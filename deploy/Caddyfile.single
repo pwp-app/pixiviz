@@ -1,4 +1,7 @@
 {$DOMAIN} {
   encode zstd gzip
-  reverse_proxy {$SERVICE_UPSTREAM:service:8080}
+  reverse_proxy {$SERVICE_UPSTREAM:service:8080} {
+    lb_try_duration 2s
+    lb_retry_match method GET HEAD OPTIONS
+  }
 }

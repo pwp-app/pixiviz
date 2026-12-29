@@ -20,10 +20,12 @@ const reasons = new Set([
 // SvelteKit embeds load() fetch responses into HTML for hydration, including
 // bytes read via response.body. Clean a remote response BEFORE that happens.
 // Only keep the CORS permission, never arbitrary response headers or errors.
-export async function nodeResponse(url: URL, upstream: Response) {
-  const cors = upstream.headers.get('access-control-allow-origin');
+export async function nodeResponse(url: URL, pending: Response | Promise<Response>, siteOrigin?: string) {
+  let cors: string | null = null;
   let output: Response;
   try {
+    const upstream = await pending;
+    cors = upstream.headers.get('access-control-allow-origin');
     const query = parseQuery(url);
     if (upstream.status >= 300 && upstream.status < 400) {
       void upstream.body?.cancel();
@@ -46,6 +48,10 @@ export async function nodeResponse(url: URL, upstream: Response) {
     output = Response.json(data);
   } catch (error) {
     output = problem(error);
+    // Kit enforces CORS during SSR. Return our own sanitized error to the
+    // calling site so a denial never becomes a retryable network exception.
+    // A successful response still requires the node's explicit permission.
+    if (siteOrigin) cors = siteOrigin;
   }
   output.headers.set('cache-control', 'no-store');
   if (cors) output.headers.set('access-control-allow-origin', cors);

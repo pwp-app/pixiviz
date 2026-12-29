@@ -1,10 +1,16 @@
 {$DOMAIN} {
   encode zstd gzip
   handle /v1/* {
-    reverse_proxy {$API_UPSTREAM:api:8080}
+    reverse_proxy {$API_UPSTREAM:api:8080} {
+      lb_try_duration 2s
+      lb_retry_match method GET HEAD OPTIONS
+    }
   }
   handle /image/* {
-    reverse_proxy {$IMAGE_UPSTREAM:image:8080}
+    reverse_proxy {$IMAGE_UPSTREAM:image:8080} {
+      lb_try_duration 2s
+      lb_retry_match method GET HEAD OPTIONS
+    }
   }
   respond 404
 }

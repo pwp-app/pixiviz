@@ -7,6 +7,7 @@
 
   let { data }: PageProps = $props();
   let item = $derived(data.detail.value?.illust);
+  let preview = $derived(item && proxyPaths(item.image_urls.large, data.boot.directory.services.images)[0]);
   let title = $derived(item ? item.title + ' / ' + item.user.name : '作品详情');
   let description = $derived(item ? item.caption.slice(0, 140) || '插画作者为 ' + item.user.name : '');
 </script>
@@ -15,7 +16,7 @@
   <title>{title} | Pixiviz</title>
   {#if item}
     <meta property="og:title" content={title} />
-    <meta property="og:image" content={page.url.origin + proxyPaths(item.image_urls.large)[0]} />
+    {#if preview}<meta property="og:image" content={new URL(preview, page.url.origin).href} />{/if}
     <meta property="og:description" content={description} />
     <meta property="og:url" content={page.url.origin + '/pic/' + item.id} />
     <meta name="description" content={description} />

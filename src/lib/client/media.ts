@@ -2,6 +2,7 @@ import type { Library } from '#lib/library.ts';
 import { proxyPaths } from '#core/images.ts';
 import type { Artwork, Images } from '#core/contracts.ts';
 import type { Templates } from './settings';
+import { denied, healthChecks } from './nodes';
 
 export function pages(item: Artwork): Images[] {
   if (item.meta_pages.length) return item.meta_pages.map((page) => page.image_urls);
@@ -52,13 +53,16 @@ export async function download(url: string, origins: string[], signal: AbortSign
         referrerPolicy: 'no-referrer',
       });
       if (!response.ok || !response.body) {
-        void response.body?.cancel();
-        if (response.status < 500) break;
-        continue;
+        if (await denied(response)) break;
+        throw new Error('download_failed');
       }
       const type = response.headers.get('content-type')?.split(';')[0] ?? '';
-      if (!/^(image\/(jpeg|png|gif|webp|avif)|application\/(zip|x-zip-compressed|octet-stream))$/i.test(type))
-        continue;
+      if (
+        !/^(image\/(jpeg|png|gif|webp|avif)|application\/(zip|x-zip-compressed|octet-stream))$/i.test(type)
+      ) {
+        void response.body.cancel();
+        throw new Error('download_failed');
+      }
       const total = Number(response.headers.get('content-length'));
       const reader = response.body.getReader();
       const parts: BlobPart[] = [];
@@ -74,12 +78,14 @@ export async function download(url: string, origins: string[], signal: AbortSign
         parts.push(value as Uint8Array<ArrayBuffer>);
         if (total > 0) progress?.(Math.min(1, loaded / total));
       }
-      if (!loaded) continue;
+      if (!loaded) throw new Error('download_failed');
       progress?.(1);
       return new Blob(parts, { type });
     } catch (error) {
       signal.throwIfAborted();
       if (error instanceof Error && error.message === 'too_large') throw error;
+      if (path.startsWith('https://') && healthChecks && navigator.onLine)
+        healthChecks.failed('downloads', new URL(path).origin);
     }
   }
   throw new Error('download_failed');
