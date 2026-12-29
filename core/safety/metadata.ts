@@ -42,8 +42,8 @@ const deniedFields = [
   'isDeleted',
   'is_deleted',
 ];
-const falseValues = new Set<unknown>([undefined, null, 0, false, '', '0', 'false']);
-const truthy = (value: unknown) => !falseValues.has(value);
+const falseValues = new Set<unknown>([0, false, '', '0', 'false']);
+const truthy = (value: unknown) => value != null && !falseValues.has(value);
 function unsafeText(text: unknown) {
   if (typeof text !== 'string') return false;
   if (filtered(text)) return true;
@@ -60,21 +60,21 @@ function unsafeText(text: unknown) {
   return visible !== text && filtered(visible);
 }
 
-export function restricted(data: unknown) {
-  const item = record(data);
-  if (
-    deniedFields.some((key) => truthy(item[key])) ||
-    item.visible === false ||
-    item.isVisible === false ||
-    item.is_visible === false
-  )
-    return true;
+export function restricted(item: unknown) {
+  // Most tags have no translation or content flags. Missing metadata cannot
+  // carry a denial and must not count as affirmative rating evidence either.
+  if (!isObject(item)) return false;
+  for (const key of deniedFields) {
+    if (truthy(item[key])) return true;
+  }
+  if (item.visible === false || item.isVisible === false || item.is_visible === false) return true;
   for (const key of ['sanity_level', 'sanityLevel', 'sl']) {
     if (item[key] == null) continue;
     const n = Number(item[key]);
     if (!Number.isInteger(n) || n < 0 || n >= 3) return true;
   }
-  for (const flags of [record(item.illust_content_type), record(item.illustContentType)]) {
+  for (const flags of [item.illust_content_type, item.illustContentType]) {
+    if (!isObject(flags)) continue;
     if (['sexual', 'lo', 'violent', 'grotesque', 'r18', 'r18g', 'drug'].some((key) => truthy(flags[key])))
       return true;
   }
@@ -91,8 +91,8 @@ export function restricted(data: unknown) {
   );
 }
 
-export function hasRating(data: unknown) {
-  const item = record(data);
+export function hasRating(item: unknown) {
+  if (!isObject(item)) return false;
   return [
     item.x_restrict,
     item.xRestrict,
@@ -101,26 +101,36 @@ export function hasRating(data: unknown) {
   ].some((flag) => flag === 0 || flag === '0' || flag === false);
 }
 
-export function riskyTag(data: unknown) {
-  const tag = record(data);
-  if (restricted(tag) || restricted(tag.translation) || restricted(tag.translations)) return true;
-  const fields = [
-    tag.name,
-    tag.tag,
-    tag.tag_name,
-    tag.translated_name,
-    tag.translatedName,
-    typeof data === 'string' ? data : '',
-    ...Object.values(record(tag.translation)),
-    ...Object.values(record(tag.translations)),
-  ];
-  const bad = (value: unknown) =>
+function unsafeTagText(value: unknown) {
+  return (
     typeof value === 'string' &&
-    (unsafeText(value) || tagExceptions.has(value.normalize('NFKC').trim().toLowerCase()));
-  return fields.some((value) => {
-    if (!isObject(value)) return bad(value);
-    return restricted(value) || [value.name, value.tag, value.translation, value.translated_name].some(bad);
-  });
+    (unsafeText(value) || tagExceptions.has(value.normalize('NFKC').trim().toLowerCase()))
+  );
+}
+
+function unsafeTagField(value: unknown) {
+  if (!isObject(value)) return unsafeTagText(value);
+  return (
+    restricted(value) || [value.name, value.tag, value.translation, value.translated_name].some(unsafeTagText)
+  );
+}
+
+function unsafeTranslations(value: unknown) {
+  return isObject(value) && (restricted(value) || Object.values(value).some(unsafeTagField));
+}
+
+export function riskyTag(tag: unknown) {
+  if (!isObject(tag)) return unsafeTagText(tag);
+  return (
+    restricted(tag) ||
+    unsafeTagField(tag.name) ||
+    unsafeTagField(tag.tag) ||
+    unsafeTagField(tag.tag_name) ||
+    unsafeTagField(tag.translated_name) ||
+    unsafeTagField(tag.translatedName) ||
+    unsafeTranslations(tag.translation) ||
+    unsafeTranslations(tag.translations)
+  );
 }
 
 // Check the complete source before trimming fields for the public API. In
@@ -128,7 +138,7 @@ export function riskyTag(data: unknown) {
 export function risky(data: unknown) {
   if (!isObject(data) || restricted(data)) return true;
   const user = record(data.user);
-  if (restricted(user) || restricted(data.tags)) return true;
+  if (restricted(data.user)) return true;
   for (const part of [
     data.meta_single_page,
     data.image_urls,

@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { BLOCK, LEGACY, REVIEW, classify } from '../core/safety/filter';
-import { risky, riskyTag, restricted } from '../core/safety/metadata';
+import { hasRating, risky, riskyTag, restricted } from '../core/safety/metadata';
 import { artwork, gallery, profile, previews, animation } from '../core/pixiv/normalize';
 import { api } from '../core/pixiv/api';
 import { art, local, mock, pagePath } from './fixtures';
@@ -70,6 +70,30 @@ test('all public art requires explicit all-ages evidence and no conflicting flag
     artwork({ ...work, x_restrict: undefined, illust_content_type: { sexual: 0, lo: true } }),
     null,
   );
+});
+
+test('absent flag containers are neutral and translated tags still check every field', () => {
+  for (const missing of [undefined, null, '', false, 0, [], {}]) {
+    assert.equal(restricted(missing), false);
+    assert.equal(hasRating(missing), false);
+    assert.equal(riskyTag({ name: 'lake', translation: missing, translations: missing }), false);
+  }
+  for (const flag of [0, false, '0']) {
+    assert.equal(hasRating({ illustContentType: { sexual: flag } }), true);
+    assert.equal(restricted({ illustContentType: { sexual: flag } }), false);
+  }
+  for (const key of ['translation', 'translations']) {
+    assert.ok(riskyTag({ name: 'lake', [key]: { en: 'lake', zh: { translation: 'R-18' } } }));
+    assert.ok(riskyTag({ name: 'lake', [key]: { en: 'lake', fr: { isAdult: true } } }));
+    assert.ok(riskyTag({ name: 'lake', [key]: { illust_content_type: { violent: true } } }));
+  }
+  for (const key of ['name', 'tag', 'tag_name', 'translated_name', 'translatedName']) {
+    assert.ok(riskyTag({ [key]: { tag: 'R-18' } }));
+  }
+  // Tags may arrive as text or as an object with flags on the container.
+  assert.ok(riskyTag('描き方'));
+  assert.ok(risky({ tags: { isR18: true, tags: [] } }));
+  assert.ok(restricted(Object.defineProperty({}, 'isR18', { value: true })));
 });
 
 test('evaluate the entire source before trimming, including tags, translations, captions and authors', () => {
