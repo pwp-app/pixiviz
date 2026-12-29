@@ -1,0 +1,7 @@
+{
+  "singleQuote": true,
+  "plugins": ["prettier-plugin-svelte"],
+  "printWidth": 110,
+  "trailingComma": "all",
+  "tabWidth": 2
+}

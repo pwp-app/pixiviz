@@ -1,0 +1,138 @@
+<script lang="ts">
+  import { goto, snapshot } from '$app/navigation';
+  import Left from '@lucide/svelte/icons/chevron-left';
+  import Right from '@lucide/svelte/icons/chevron-right';
+  import RankDate from '#lib/ui/RankDate.svelte';
+  import { modes } from '#core/contracts.ts';
+  import Feed from '#lib/ui/Feed.svelte';
+  import type { PageProps } from './$types';
+
+  let { data }: PageProps = $props();
+  let feed = $state<Feed>();
+  snapshot({
+    id: 'rank-feed',
+    capture: () => feed?.capture(),
+    restore: (value) => feed?.restore(value),
+  });
+  const earliest = '2007-09-10';
+  const selected = $derived.by(() => {
+    const date = data.first.value?.date || data.date;
+    return /^\d{4}-\d{2}-\d{2}$/.test(date) &&
+      date >= earliest &&
+      date <= data.latest &&
+      Number.isFinite(Date.parse(date)) &&
+      new Date(date).toISOString().slice(0, 10) === date
+      ? date
+      : data.latest;
+  });
+  let unit = $derived(data.mode.startsWith('week') ? '周' : data.mode === 'month' ? '月' : '天');
+  function step(direction: number) {
+    const date = new Date(selected);
+    if (unit === '月') {
+      const day = date.getUTCDate();
+      date.setUTCDate(1);
+      date.setUTCMonth(date.getUTCMonth() + direction);
+      const end = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0)).getUTCDate();
+      date.setUTCDate(Math.min(day, end));
+    } else date.setUTCDate(date.getUTCDate() + direction * (unit === '周' ? 7 : 1));
+    return date.toISOString().slice(0, 10);
+  }
+  const link = (mode: string, date: string) =>
+    '/rank?mode=' + mode + (date ? '&date=' + encodeURIComponent(date) : '');
+</script>
+
+<svelte:head><title>排行榜 | {modes[data.mode]} | Pixiviz</title></svelte:head>
+<div class="wrap">
+  <div class="heading">
+    <h1>排行榜</h1>
+    <div class="dates">
+      {#if step(-1) >= earliest}
+        <a class="icon" aria-label={'上一' + unit} href={link(data.mode, step(-1))}><Left size={19} /></a>
+      {:else}<button class="icon" aria-label={'上一' + unit} disabled><Left size={19} /></button>{/if}
+      <RankDate
+        value={selected}
+        min={earliest}
+        max={data.latest}
+        onchange={(date) => void goto(link(data.mode, date))}
+      />
+      {#if step(1) <= data.latest}<a class="icon" aria-label={'下一' + unit} href={link(data.mode, step(1))}>
+          <Right size={19} />
+        </a>
+      {:else}<button class="icon" aria-label={'下一' + unit} disabled><Right size={19} /></button>{/if}
+    </div>
+  </div>
+  <nav aria-label="榜单类型">
+    {#each Object.entries(modes) as [mode, name] (mode)}
+      <a href={link(mode, data.date)} aria-current={mode === data.mode ? 'page' : undefined}>{name}</a>
+    {/each}
+  </nav>
+  {#key data.first}
+    <Feed
+      bind:this={feed}
+      initial={data.first}
+      ranked
+      priority
+      route="illust/rank"
+      params={{ mode: data.mode, date: data.date }}
+      empty="这天暂无榜单"
+    />
+  {/key}
+</div>
+
+<style>
+  nav {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    margin: 0 -7px 16px;
+    overflow-x: auto;
+    padding: 6px 7px 10px;
+    scrollbar-width: none;
+  }
+  nav a {
+    white-space: nowrap;
+    flex-shrink: 0;
+    font-weight: 550;
+    font-size: 14px;
+    padding: 9px 17px;
+    border-radius: var(--button-radius);
+    corner-shape: var(--button-shape);
+    color: var(--muted);
+  }
+  nav a:hover {
+    background: var(--soft);
+  }
+  nav a[aria-current] {
+    background: var(--text);
+    box-shadow: var(--action-shadow);
+    color: var(--bg);
+  }
+  .dates {
+    display: flex;
+    align-items: center;
+    border-radius: var(--button-radius);
+    corner-shape: var(--button-shape);
+    gap: 0;
+    box-shadow: var(--control-shadow);
+    background: var(--surface);
+    border: 1px solid var(--line);
+  }
+  @media (max-width: 680px) {
+    .heading {
+      gap: 5px;
+      margin-bottom: 14px;
+    }
+    .dates .icon {
+      width: 32px;
+      height: 36px;
+    }
+    nav {
+      gap: 3px;
+      margin: 0 calc(-1 * var(--gutter)) 15px;
+      padding-inline: var(--gutter);
+    }
+    nav a {
+      padding: 8px 14px;
+    }
+  }
+</style>

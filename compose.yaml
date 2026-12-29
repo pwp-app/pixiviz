@@ -1,0 +1,25 @@
+name: pixiviz-services
+services:
+  api:
+    extends:
+      file: compose.api.yaml
+      service: service
+  image:
+    extends:
+      file: compose.image.yaml
+      service: service
+  https:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on: [api, image]
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN to your public hostname}
+    ports: ['80:80', '443:443', '443:443/udp']
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+      - caddy-config:/config
+volumes:
+  api-data:
+  certificates:
+  caddy-config:

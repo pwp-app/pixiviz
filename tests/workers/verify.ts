@@ -1,0 +1,191 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { Miniflare, Response as EdgeResponse } from 'miniflare';
+import { policyHash } from '../../core/safety/version';
+import { art, master } from '../fixtures';
+import { migrate, site, standalone } from './runtime';
+
+const integrated = site();
+const safe = 77001;
+const hidden = 77002;
+const rank = '/v1/illust/rank?mode=day';
+const origin = 'https://pixiviz.test';
+
+async function verifyMail(runtime: Miniflare, enabled: boolean) {
+  const response = await runtime.dispatchFetch(origin + '/account/code', {
+    method: 'POST',
+    headers: { origin, 'content-type': 'application/json', 'x-pixiviz': '1' },
+    body: JSON.stringify({ email: 'worker-check@example.org' }),
+  });
+  assert.equal(response.status, enabled ? 200 : 503);
+  assert.match(response.headers.get('cache-control') || '', /no-store/);
+  const data = (await response.json()) as { challenge?: string; error?: string };
+  if (enabled) assert.ok(data.challenge);
+  else assert.equal(data.error, 'mail_unavailable');
+}
+
+// cache.put runs under waitUntil, which can finish after dispatchFetch resolves.
+// Observe the edge cache directly so that retrying cannot fill a missing entry.
+async function checkPreviewCache(runtime: Miniflare, path: string) {
+  const cache = (await runtime.getCaches()).default;
+  const key = origin + path + '?policy=' + policyHash;
+  for (let attempt = 0; attempt < 60; attempt++) {
+    const hit = await cache.match(key);
+    if (hit) {
+      assert.equal(hit.headers.get('set-cookie'), null);
+      assert.equal(await hit.text(), 'jpg');
+      return;
+    }
+    await delay(50);
+  }
+  assert.fail('Worker did not populate caches.default');
+}
+
+for (const target of ['site', 'api', 'image'] as const) {
+  test(target + ' production bundle in local workerd', { timeout: 60000 }, async (t) => {
+    const temp = mkdtempSync(join(tmpdir(), 'pixiviz-worker-'));
+    t.after(() => rmSync(temp, { force: true, recursive: true }));
+    const config = target === 'site' ? integrated : standalone(target, temp, integrated.compatibilityDate);
+    const env = config.env!;
+    // No remote bindings, local credentials, or calls to providers. Simulate
+    // every upstream outside workerd, leaving its actual fetch and storage APIs intact.
+    for (const [key, value] of Object.entries(env)) {
+      if (value.type === 'secret') delete env[key];
+      else if (value.type === 'd1' || value.type === 'r2')
+        env[key] = { type: value.type, name: 'local-' + key };
+    }
+    if (env.EMAIL) {
+      env.AUTH_SECRET = { type: 'text', value: randomBytes(32).toString('base64') };
+      env.EMAIL_FROM = { type: 'text', value: 'login@example.org' };
+    }
+    if (target !== 'image') {
+      // The offline fixture implements the public provider and has no model credentials.
+      if (env.PIXIV_MODE?.type === 'text' && env.PIXIV_MODE.value === 'app') env.PIXIV_MODE.value = 'web';
+      env.DECISION_MODE = { type: 'text', value: 'off' };
+      delete env.PUBLIC_DIRECTORY;
+      delete env.JINDAN_MIRRORS;
+    }
+    const outbound: string[] = [];
+    const runtime = new Miniflare({
+      cf: false,
+      enableDevRegistry: false,
+      workers: [
+        {
+          config,
+          dev: {
+            outboundService: {
+              type: 'fetcher',
+              handler(request) {
+                const url = new URL(request.url);
+                const path = url.pathname;
+                outbound.push(path);
+                if (url.hostname === 'www.pixiv.net' && path === '/ranking.php') {
+                  return EdgeResponse.json({
+                    date: '20261210',
+                    contents: [art(safe), { ...art(hidden), x_restrict: 1 }],
+                  });
+                }
+                if (url.hostname === 'www.pixiv.net' && path.startsWith('/ajax/illust/')) {
+                  const id = Number(path.split('/').pop());
+                  return EdgeResponse.json({ body: { ...art(id), x_restrict: id === safe ? 0 : 1 } });
+                }
+                if (url.hostname === 'i.pximg.net' && path === master(safe)) {
+                  return new EdgeResponse('jpg', {
+                    headers: {
+                      'content-length': '3',
+                      'content-type': 'image/jpeg',
+                      'set-cookie': 'ignore=value',
+                    },
+                  });
+                }
+                return new EdgeResponse(null, { status: 404 });
+              },
+            },
+          },
+        },
+      ],
+    });
+    t.after(() => runtime.dispose());
+    await runtime.ready;
+    const get = async (path: string, status = 200) => {
+      const response = await runtime.dispatchFetch(origin + path);
+      assert.equal(response.status, status, path + ' returned ' + response.status);
+      return response;
+    };
+    if (target === 'image') {
+      await get('/v1/ping', 404);
+      await get('/account/library', 404);
+    } else {
+      const db = await migrate(runtime, target === 'api');
+      const ping = await get('/v1/ping');
+      assert.deepEqual(await ping.json(), { pong: 1 });
+      const store = env.API_STORAGE;
+      assert.ok(store.type === 'text');
+      const live = await get(rank);
+      assert.equal(live.headers.get('x-pixiviz-cache'), store.value === 'off' ? 'off' : 'miss');
+      const list = (await live.json()) as { illusts: { id: number }[] };
+      assert.deepEqual(
+        list.illusts.map((i) => i.id),
+        [safe],
+      );
+      if (store.value !== 'off') {
+        const result = await get(rank);
+        assert.equal(result.headers.get('x-pixiviz-cache'), 'hit');
+        assert.deepEqual(await result.json(), list);
+        assert.equal(outbound.filter((path) => path === '/ranking.php').length, 1);
+        const rows = await db.prepare('SELECT count(*) AS n FROM api_snapshots').first('n');
+        assert.equal(rows, Number(store.value === 'd1'));
+        if (store.value === 'r2') {
+          const objects = await (await runtime.getR2Bucket('ARCHIVE')).list();
+          assert.equal(objects.objects.length, 1);
+          assert.match(objects.objects[0].key, /^public\/v3\/illust\/rank\//);
+        }
+        const indexed = await db.prepare('SELECT id FROM art_cards').first('id');
+        assert.equal(
+          indexed,
+          env.RECOMMENDATIONS?.type === 'text' && env.RECOMMENDATIONS.value === 'off' ? null : safe,
+        );
+      }
+      await get('/v1/illust/detail?id=' + hidden, 403);
+      if (target === 'api') {
+        await get('/image/health', 404);
+        await get('/account/library', 404);
+        await get('/admin', 404);
+      } else {
+        await db
+          .prepare('INSERT INTO site_config(revision,payload) VALUES(?,?)')
+          .bind(14, JSON.stringify({ settings: { registration: true } }))
+          .run();
+        const directory = (await (await get('/jdc')).json()) as { data: { revision: number } };
+        assert.equal(directory.data.revision, 14);
+        assert.deepEqual(await (await get('/announcements')).json(), { announcements: [] });
+        await verifyMail(runtime, !!env.EMAIL);
+        await get('/admin', 403);
+        const html = await (await get('/')).text();
+        assert.ok(html.includes('湖上 ' + safe));
+        assert.ok(!html.includes('湖上 ' + hidden));
+        await get('/manifest.webmanifest');
+        const sw = await get('/service-worker.js');
+        assert.match(sw.headers.get('content-type') ?? '', /javascript/);
+        assert.ok((await sw.text()).length > 500);
+      }
+    }
+    if (target !== 'api') {
+      await get('/image/health');
+      await get('/image' + master(hidden), 403);
+      assert.ok(!outbound.includes(master(hidden)));
+      const preview = '/image' + master(safe);
+      const image = await get(preview);
+      assert.equal(image.headers.get('set-cookie'), null);
+      assert.equal(await image.text(), 'jpg');
+      await checkPreviewCache(runtime, preview);
+      assert.equal(await (await get(preview)).text(), 'jpg');
+      assert.equal(outbound.filter((path) => path === master(safe)).length, 1);
+    }
+  });
+}

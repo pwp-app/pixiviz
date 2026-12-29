@@ -1,0 +1,10 @@
+{$DOMAIN} {
+  encode zstd gzip
+  handle /v1/* {
+    reverse_proxy {$API_UPSTREAM:api:8080}
+  }
+  handle /image/* {
+    reverse_proxy {$IMAGE_UPSTREAM:image:8080}
+  }
+  respond 404
+}

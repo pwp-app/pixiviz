@@ -1,0 +1,71 @@
+import { bindings, defineConfig } from 'cf/config';
+
+const optionalSecrets = [
+  'AUTH_SECRET_PREVIOUS',
+  'PIXIV_ACCESS_TOKEN',
+  'PIXIV_REFRESH_TOKEN',
+  'PIXIV_CLIENT_ID',
+  'PIXIV_CLIENT_SECRET',
+  'PIXIV_HASH_SECRET',
+  'TOKEN_ENCRYPTION_KEY',
+  'OPENROUTER_API_KEY',
+  'RISK_HASH_KEY',
+];
+const settings = [
+  'PIXIV_USER_AGENT',
+  'DECISION_MODE',
+  'DECISION_MODEL',
+  'DECISION_SAMPLE',
+  'DECISION_DAILY_LIMIT',
+  'RECOMMENDATIONS',
+  'SEARCH_DISABLED',
+  'PUBLIC_DIRECTORY',
+  'JINDAN_MIRRORS',
+  'ALLOWED_ORIGINS',
+  'SPONSOR_API',
+];
+
+export default defineConfig(({ mode }) => {
+  const local = mode === 'development' || mode === 'test' || mode === 'preview';
+  const value = (name: string) => process.env['PIXIVIZ_' + name] || (local ? process.env[name] : undefined);
+  const names = (process.env.PIXIVIZ_SECRETS || '').split(',').map((key) => key.trim());
+  const mail = process.env.PIXIVIZ_MAIL_FROM;
+  const store = value('API_STORAGE') || 'd1';
+  const env = {
+    DB: bindings.d1({
+      name: 'pixiviz',
+      id:
+        mode === 'test'
+          ? '00000000-0000-4000-8000-000000000003'
+          : local
+            ? '00000000-0000-4000-8000-000000000002'
+            : process.env.PIXIVIZ_DB_ID,
+    }),
+    ...(local || mail
+      ? {
+          EMAIL: bindings.sendEmail(),
+          AUTH_SECRET: bindings.secret(),
+          EMAIL_FROM: mail ? bindings.text(mail) : bindings.secret(),
+        }
+      : {}),
+    ...(store === 'r2' ? { ARCHIVE: bindings.r2({ name: 'pixiviz-api' }) } : {}),
+    API_STORAGE: bindings.text(store),
+    PIXIV_MODE: bindings.text(value('PIXIV_MODE') || 'auto'),
+    ...Object.fromEntries(
+      optionalSecrets
+        .filter((key) => names.includes(key) || (local && process.env[key]))
+        .map((key) => [key, bindings.secret()]),
+    ),
+    ...Object.fromEntries(
+      settings.filter((key) => value(key)).map((key) => [key, bindings.text(value(key)!)]),
+    ),
+  };
+  return {
+    worker: {
+      name: 'pixiviz',
+      compatibilityFlags: ['nodejs_compat'],
+      compatibilityDate: '2026-12-17',
+      env,
+    },
+  };
+});

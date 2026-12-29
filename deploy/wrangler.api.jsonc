@@ -1,0 +1,21 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "pixiviz-api",
+  "main": "../services/worker-api.ts",
+  "compatibility_date": "2026-12-17",
+  "vars": {
+    "PIXIV_MODE": "auto",
+    "API_STORAGE": "d1"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "pixiviz-api",
+      "migrations_dir": "../migrations",
+      "migrations_pattern": "../migrations/*_pixiv.sql"
+    }
+  ],
+  "compatibility_flags": [
+    "nodejs_compat"
+  ]
+}

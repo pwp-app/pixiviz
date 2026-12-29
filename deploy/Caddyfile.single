@@ -1,0 +1,4 @@
+{$DOMAIN} {
+  encode zstd gzip
+  reverse_proxy {$SERVICE_UPSTREAM:service:8080}
+}

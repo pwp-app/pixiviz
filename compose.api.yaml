@@ -1,0 +1,44 @@
+name: pixiviz-api
+services:
+  service:
+    build:
+      context: .
+      target: api
+    restart: unless-stopped
+    environment:
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-*}
+      TRUST_CADDY: '1'
+      DECISION_MODE: ${DECISION_MODE:-auto}
+      DECISION_MODEL: ${DECISION_MODEL:-typesafe/jev-1.16}
+      DECISION_DAILY_LIMIT: ${DECISION_DAILY_LIMIT:-600}
+      DECISION_SAMPLE: ${DECISION_SAMPLE:-0.02}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      RISK_HASH_KEY: ${RISK_HASH_KEY:-}
+      API_STORAGE: ${API_STORAGE:-d1}
+      RECOMMENDATIONS: ${RECOMMENDATIONS:-on}
+      SEARCH_DISABLED: '${SEARCH_DISABLED:-0}'
+      PIXIV_USER_AGENT: ${PIXIV_USER_AGENT:-}
+      PIXIV_MODE: ${PIXIV_MODE:-auto}
+      PIXIV_ACCESS_TOKEN: ${PIXIV_ACCESS_TOKEN:-}
+      PIXIV_REFRESH_TOKEN: ${PIXIV_REFRESH_TOKEN:-}
+      PIXIV_CLIENT_ID: ${PIXIV_CLIENT_ID:-}
+      PIXIV_CLIENT_SECRET: ${PIXIV_CLIENT_SECRET:-}
+      PIXIV_HASH_SECRET: ${PIXIV_HASH_SECRET:-}
+      TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:-}
+    volumes:
+      - api-data:/data
+  https:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on: [service]
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN to your public hostname}
+    ports: ['80:80', '443:443', '443:443/udp']
+    volumes:
+      - ./deploy/Caddyfile.single:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+      - caddy-config:/config
+volumes:
+  api-data:
+  certificates:
+  caddy-config:

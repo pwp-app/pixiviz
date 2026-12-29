@@ -1,0 +1,14 @@
+**
+!Dockerfile
+!LICENSE
+!moderation/
+!moderation/lexicon/
+!moderation/lexicon/konsheng.LICENSE
+!core/
+!core/**
+!services/
+!services/**
+!scripts/
+!scripts/build-services.mjs
+!migrations/
+!migrations/*_pixiv.sql

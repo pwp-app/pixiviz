@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#ffffff" />
+    <link rel="icon" href="/favicon.png" type="image/png" />
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon-180x180.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <script nonce="%sveltekit.nonce%">
+      try {
+        const old = localStorage.getItem('enable-dark');
+        const pref =
+          localStorage.getItem('pixiviz-theme') ||
+          (old === 'true'
+            ? localStorage.getItem('dark-persist') === 'true'
+              ? 'dark'
+              : 'auto'
+            : old === 'false'
+              ? 'light'
+              : 'system');
+        const h = new Date().getHours();
+        const dark =
+          pref === 'system'
+            ? matchMedia('(prefers-color-scheme: dark)').matches
+            : pref === 'auto'
+              ? h < 6 || h >= 18
+              : pref === 'dark';
+        document.documentElement.setAttribute('theme', dark ? 'dark' : 'light');
+      } catch {}
+
+      // Only header buttons that open local panels can be tapped before
+      // hydration. Do not replay submissions, downloads or links.
+      (() => {
+        let pending;
+        const remember = (event) => {
+          pending = event.target.closest?.('[data-panel-launchers] button');
+        };
+        document.addEventListener('click', remember);
+        document.addEventListener(
+          'pixiviz:mounted',
+          () => {
+            document.removeEventListener('click', remember);
+            if (pending?.isConnected) pending.click();
+          },
+          { once: true },
+        );
+      })();
+    </script>
+    %sveltekit.head%
+  </head>
+  <body data-sveltekit-preload-code="hover">
+    <div style="display: contents">%sveltekit.body%</div>
+  </body>
+</html>

@@ -1,0 +1,23 @@
+name: pixiviz-image
+services:
+  service:
+    build:
+      context: .
+      target: image-proxy
+    restart: unless-stopped
+    environment:
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-*}
+  https:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on: [service]
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN to your public hostname}
+    ports: ['80:80', '443:443', '443:443/udp']
+    volumes:
+      - ./deploy/Caddyfile.single:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+      - caddy-config:/config
+volumes:
+  certificates:
+  caddy-config:

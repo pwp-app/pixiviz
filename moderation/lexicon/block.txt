@@ -1,0 +1,96 @@
+# Rating markers and high-precision content labels
+r18
+r１８
+r十八
+18r
+18禁
+18歳未満
+成人向
+成人限定
+全年齢対象外
+成人指定
+レイティング18
+十八禁
+nsfw
+not safe for work
+explicit content
+adult only
+adults only
+hentai
+pornography
+uncensored nude
+naked girl
+naked boy
+nude art
+nudity
+erotica
+erotic art
+hardcore sex
+sexual content
+sexualized
+gore art
+guro
+lolicon
+shotacon
+child sexual
+underage nude
+# Preserve old title, tag and caption checks
+水着
+極上の乳
+裸体
+全裸
+エロ
+# Additional Japanese and Chinese equivalents
+アダルト向
+えっち絵
+えろ絵
+裸婦
+ヌード
+性描写
+性行為
+性的描写
+性器
+無修正
+猥褻
+淫乱
+ロリコン
+ショタコン
+児童ポルノ
+幼児性愛
+近親相姦
+陵辱
+強姦
+触手責め
+緊縛
+グロ注意
+リョナ
+流血注意
+欠損表現
+猟奇的
+残酷描写
+露点
+露點
+赤裸
+色情
+情色
+情慾
+性爱
+性愛
+性行为
+性行為
+性暗示
+性虐待
+性贩卖
+性奴
+下体暴露
+裸露
+露出狂
+無碼
+里番
+裏番
+成人漫画
+成人漫畫
+恋童
+戀童
+血腥猎奇
+血腥獵奇

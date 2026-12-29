@@ -1,0 +1,126 @@
+export class Failure extends Error {
+  constructor(
+    public status: number,
+    public code: string,
+    public retry?: number,
+  ) {
+    super(code);
+  }
+}
+
+export function failure(error: unknown) {
+  if (error instanceof Failure) return error;
+  if (error instanceof Error && ['AbortError', 'TimeoutError'].includes(error.name)) {
+    return new Failure(504, 'timeout');
+  }
+  return new Failure(502, 'upstream_unavailable');
+}
+
+// Do not expose request objects, credentials, cookies or provider error bodies.
+export function problem(error: unknown) {
+  const { code, status, retry } = failure(error);
+  const headers = new Headers({ 'cache-control': 'no-store' });
+  if (retry) headers.set('retry-after', String(retry));
+  return Response.json({ error: code, sensitive: code === 'filtered' || undefined }, { status, headers });
+}
+
+export interface ReadOptions {
+  ALLOWED_ORIGINS?: string;
+  request?: typeof fetch;
+  mediaVerdict?: (id: number, path: string) => Promise<boolean | undefined>;
+}
+
+export async function readOnly(request: Request, env: ReadOptions, handler: (url: URL) => Promise<Response>) {
+  const url = new URL(request.url);
+  const origin = request.headers.get('origin');
+  const allowed = (env.ALLOWED_ORIGINS || '*').split(',').map((s) => s.trim());
+  if (origin && origin !== url.origin && !allowed.includes('*') && !allowed.includes(origin)) {
+    return problem(new Failure(403, 'origin_denied'));
+  }
+  let response: Response;
+  try {
+    if (request.method === 'OPTIONS') {
+      response = new Response(null, {
+        status: 204,
+        headers: {
+          'access-control-allow-methods': 'GET, HEAD, OPTIONS',
+          'access-control-allow-headers': 'Range, If-None-Match, If-Modified-Since',
+          'access-control-max-age': '86400',
+        },
+      });
+    } else if (request.method === 'GET' || request.method === 'HEAD') {
+      response = await handler(url);
+    } else {
+      response = problem(new Failure(405, 'method_not_allowed'));
+      response.headers.set('allow', 'GET, HEAD, OPTIONS');
+    }
+  } catch (error) {
+    response = problem(error);
+  }
+  if (allowed.includes('*')) response.headers.set('access-control-allow-origin', '*');
+  else {
+    response.headers.append('vary', 'Origin');
+    if (origin) response.headers.set('access-control-allow-origin', origin);
+  }
+  response.headers.set(
+    'access-control-expose-headers',
+    'X-Pixiviz-Source, X-Pixiviz-Cache, Retry-After, Content-Range, ETag',
+  );
+  response.headers.set('x-content-type-options', 'nosniff');
+  if (request.method === 'HEAD') return new Response(null, response);
+  return response;
+}
+
+export async function limitedText(input: Request | Response, max: number) {
+  const reader = input.body?.getReader();
+  if (!reader) throw new Failure(400, 'invalid_body');
+  const decoder = new TextDecoder();
+  let size = 0;
+  let text = '';
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) return text + decoder.decode();
+      size += value.byteLength;
+      if (size > max) throw new Failure(413, 'body_too_large');
+      text += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    void reader.cancel().catch(() => {});
+  }
+}
+
+export function statusFailure(response: Response) {
+  const status = response.status;
+  if (status === 429) {
+    const seconds = Math.ceil(Number(response.headers.get('retry-after')));
+    return new Failure(429, 'rate_limited', Math.min(3600, seconds > 0 ? seconds : 60));
+  }
+  if (status === 404 || status === 410) return new Failure(404, 'not_found');
+  if (status === 403) return new Failure(403, 'unavailable');
+  return new Failure(502, 'upstream_unavailable');
+}
+
+// One bounded retry for an idempotent fetch that never reached a usable HTTP
+// response. Explicit upstream decisions and all OAuth/model POSTs are final.
+export async function fetchRead(env: ReadOptions, input: URL | string, options: RequestInit, wait = 5000) {
+  const send = env.request ?? fetch;
+  if (options.method && !['GET', 'HEAD'].includes(options.method)) return send(input, options);
+  for (let attempt = 0; ; attempt++) {
+    const controller = new AbortController();
+    const deadline = setTimeout(() => controller.abort(new DOMException('Timed out', 'TimeoutError')), wait);
+    const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal;
+    try {
+      const result = await send(input, { ...options, signal });
+      if (attempt || ![502, 503, 504].includes(result.status) || result.headers.has('retry-after'))
+        return result;
+      void result.body?.cancel();
+    } catch (error) {
+      if (attempt || options.signal?.aborted || error instanceof Failure) throw error;
+    } finally {
+      clearTimeout(deadline);
+    }
+    await new Promise((done) => setTimeout(done, 150));
+    options.signal?.throwIfAborted();
+  }
+}

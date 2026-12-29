@@ -1,0 +1,54 @@
+name: Verify
+
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  application:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci --no-audit
+      - run: npm audit --audit-level=high
+      - run: |
+          toolchain=$(cat moderation/rust-toolchain)
+          rustup toolchain install "$toolchain" --profile minimal --target wasm32-unknown-unknown
+          rustup run "$toolchain" cargo test --locked --manifest-path moderation/Cargo.toml
+          npm run build:filter -- --check
+      - run: npm run notices -- --check
+      - run: npm run check
+      - run: npm test
+      - run: npm run build:services
+      - run: npm run test:cloudflare
+        env:
+          PIXIVIZ_MAIL_FROM: login@example.org
+          PIXIVIZ_API_STORAGE: r2
+      - run: npm run test:cloudflare
+      - run: npx playwright install --with-deps chromium firefox webkit
+      - run: npm run test:e2e
+  containers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      DOMAIN: localhost
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: |
+          docker compose -f compose.api.yaml config --quiet
+          docker compose -f compose.image.yaml config --quiet
+          docker compose config --quiet
+          docker compose build
+          docker compose up -d --wait --wait-timeout 90
+          docker compose exec -T api wget -qO- http://127.0.0.1:8080/v1/ping
+          docker compose exec -T image wget -qO- http://127.0.0.1:8080/image/health
+          docker compose exec -T https cat /data/caddy/pki/authorities/local/root.crt > "$RUNNER_TEMP/localhost.crt"
+          curl --fail --cacert "$RUNNER_TEMP/localhost.crt" https://localhost/v1/ping
+          curl --fail --cacert "$RUNNER_TEMP/localhost.crt" https://localhost/image/health
+      - if: always()
+        run: docker compose down --volumes

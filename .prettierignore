@@ -1,0 +1,11 @@
+node_modules
+.local
+.wrangler
+.cloudflare
+.svelte-kit
+dist
+vendor
+moderation
+core/safety/version.ts
+core/pixiv/words.json
+package-lock.json

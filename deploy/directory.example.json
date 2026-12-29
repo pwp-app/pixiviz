@@ -1,0 +1,21 @@
+{
+  "sites": ["https://gallery.example.org", "https://old.example.org"],
+  "services": {
+    "api": ["https://api.example.org"],
+    "images": ["https://img.example.org"],
+    "downloads": []
+  },
+  "settings": {
+    "migrateFrom": ["https://old.example.org"],
+    "registration": true,
+    "search": true,
+    "antiShare": false,
+    "maintenance": "",
+    "syncMaintenance": "",
+    "github": true,
+    "guide": "",
+    "donation": "https://afdian.com/a/backrunner",
+    "sponsor": false,
+    "announcements": []
+  }
+}

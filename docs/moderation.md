@@ -1,0 +1,76 @@
+# API 与内容安全
+
+## 可用性和授权
+
+默认 `PIXIV_MODE=auto`。没有 Pixiv 授权时，通过公开排行、详情和检索接口提供访客浏览。上游对未登录的画师名搜索有限制，站点可按 ID 打开画师，名称前缀仅匹配当前推荐库中已收录的创作者。`web` 固定使用公开接口。`app` 仅使用服务端获得授权的 App 接口，联想词仍取自公开接口。
+
+参考了 [PixivPy 请求与刷新流程](https://github.com/upbit/pixivpy/blob/master/pixivpy3/api.py)、[App 接口参数](https://github.com/upbit/pixivpy/blob/master/pixivpy3/aapi.py)、[Web RPC 记录](https://github.com/Nandaka/PixivUtil2/wiki/WEB-RPC) 和原 [pixiviz-server](https://github.com/pwp-app/pixiviz-server)。这些是社区记录的协议，随时可能调整。只应连接自己有权使用的上游。网站不接收 Pixiv 登录密码，不提供账号代登。
+
+| 使用方式 | 服务端密钥                                                                                                                                               |
+| -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 临时访问 | `PIXIV_ACCESS_TOKEN`，过期后由运营方更新                                                                                                                 |
+| 持续刷新 | `PIXIV_REFRESH_TOKEN`、`PIXIV_CLIENT_ID`、`PIXIV_CLIENT_SECRET`、`PIXIV_HASH_SECRET` 和 `TOKEN_ENCRYPTION_KEY`。最后一项是单独生成的 32 字节 Base64 密钥 |
+
+刷新凭据优先于临时 Token。`PIXIV_USER_AGENT` 可随获授权的客户端调整。刷新只向固定 OAuth 端点发送，16 秒数据库租约协调并发，剩余 90 秒进入提前刷新期。成功后才原子替换 AES-GCM 加密的访问和刷新凭据。普通失败冷却 60 秒，授权失效冷却 15 分钟，也尊重 `Retry-After`。刷新失败时可继续使用未过期且未被拒绝的旧值。上游明确报授权失效时最多刷新并重试一次。
+
+数据库中的授权槽由客户端 ID 和初始刷新凭据的摘要选定。更换初始凭据会选择新槽，旧槽需要运营方在核对后清理。直接丢掉加密密钥会导致无法读取最新轮换结果。不要让使用同一刷新凭据的多个实例各自维护一份数据库。
+
+幂等读取对网络中断和部分网关错误最多重试一次。`auto` 在 App 临时故障时可退回公开接口，画师搜索可退回本地索引。403、404 和频率限制均保留原有决定。授权刷新、发信和模型 POST 不会自动重放。
+
+## 公开接口
+
+所有路径使用 GET，也支持 HEAD 和 OPTIONS。除健康检查外，分页从 1 开始。搜索响应使用 `private, no-store`。参数按路由校验，错误形如 `{"error":"filtered","sensitive":true}`，不回显上游原文。
+
+| 路径                     | 查询参数                                                                                                                 |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------ |
+| `/v1/ping`               | 无                                                                                                                       |
+| `/v1/illust/rank`        | `mode`、`date=YYYY-MM-DD`、`page`。支持 `day`、`week`、`month`、`day_male`、`day_female`、`week_rookie`、`week_original` |
+| `/v1/illust/detail`      | `id`                                                                                                                     |
+| `/v1/illust/related`     | `id`、`page`。第一页用 `local=1` 启用[本地推荐](storage.md)                                                              |
+| `/v1/illust/search`      | `word`、`target=text/tag/exact`、`page`                                                                                  |
+| `/v1/user/detail`        | `id`                                                                                                                     |
+| `/v1/user/illusts`       | `id`、`page`                                                                                                             |
+| `/v1/user/search`        | `keyword`、`page`。`local_only=true` 表示仅查本地收录                                                                    |
+| `/v1/ugoira/meta`        | `id`。先核对作品和类型，再读取有界帧列表和 ZIP 地址                                                                      |
+| `/v1/search/suggestions` | `keyword`                                                                                                                |
+
+列表使用 `has_more` 指示分页，保留原始排名，过滤后单页数量会变化。兼容旧榜单的 `pageSize` 参数，上游实际页长由提供方决定。`X-Pixiviz-Source` 标明 `app`、`web`、`catalog` 或合并源，`X-Pixiviz-Cache` 表示 `hit`、`miss`、`stale`、`off` 或 `write-failed`。请对写入失败、503、429 监控计数，避免在日志中保存完整 URL、请求体和密钥。
+
+## 过滤顺序
+
+1. 先核对响应、作品、画师、分页和动图元数据。作品必须有明确的公开分级依据。拒绝 R18、R18G、受限、隐藏、私有、遮罩、较高 sanity 等级、冲突标记以及风险内容分类。检索使用上游安全模式，并在响应端再次执行过滤。
+2. Rust 词库处理原始标题、说明、作者、标签和翻译。截短或选取展示语言前检查完整字段，保留旧版特殊标签规则。详情不符合要求时返回 403，列表移除相应作品。对外仅输出白名单字段，作品 URL 必须匹配当前作品 ID。
+3. 可选的决策模型仅能追加拒绝。通过筛查后才能进入快照和推荐库。明确受限的 ID 先写入独立的撤回表，同时删除对应卡片。读取旧列表时再次剔除，词库或模型策略改变后使用新的缓存键。客户端也会重验返回结构及文字。
+4. 图片代理只接收 `/image/` 后的受限 pximg 文件路径。目标固定为 `i.pximg.net`，忽略客户端认证信息，拒绝自定义主机、路径跳转、外部重定向和非预期媒体类型。支持单段 Range、ETag 和流式传输，单文件上限 128 MiB。独立代理检查公开作品元数据；一体版也可以核对 D1 中最近通过的同一张预览。头像和背景有独立路径规范，不会拿头像编号当作品 ID。
+
+筛查依据是上游分级和元数据，不能识别每一张误标图的实际像素。多个独立节点各自维护缓存和撤回状态。生产应统一部署词库、审核模式、并配置可信的镜像和节点。缓存、已经离线保存的预览和用户下载的原图有不同的生命周期。
+
+## 更新词库
+
+`moderation/lexicon/legacy.txt` 还原了旧仓库全部 12 项，`core/pixiv/words.json` 保留原始编码作为回归依据。`konsheng.txt` 选取 [Sensitive-lexicon 的固定版本](https://github.com/konsheng/Sensitive-lexicon/tree/68a595fb24d31bd9f882c081b4252443a69ac57b) 中两个相关词表的 127 项，许可见 [MIT 声明](../moderation/lexicon/konsheng.LICENSE)。另有中日英强拦截与待审词。更新时应检查许可、删除泛化词和专名误报，给普通风景、姓名、变体和风险标签都增加测试。
+
+Rust 的构建脚本将四个词表合为 Aho–Corasick 自动机。WebAssembly 实例复用固定输入缓冲区。JS 进行 NFKC 和大小写归一化，Rust 折叠全角字符、零宽控制符及分隔符。超长输入拒绝处理。Workers 部署预编译模块，Node 和浏览器使用相同二进制。
+
+```sh
+toolchain=$(cat moderation/rust-toolchain)
+rustup toolchain install "$toolchain" --profile minimal --target wasm32-unknown-unknown
+rustup run "$toolchain" cargo test --locked --manifest-path moderation/Cargo.toml
+npm run build:filter
+npm run build:filter -- --check
+npm test
+```
+
+修改 `core/safety/{filter,metadata}.ts` 或 `core/pixiv/{normalize,public}.ts` 后同样要执行 `npm run build:filter`。策略版本包含这四个文件和 Wasm 的摘要，确保收紧规则时缓存、推荐和离线预览使用新版本。
+
+提交词表、测试、`filter.wasm` 和自动生成的 `version.ts`。构建脚本和 CI 使用 `moderation/rust-toolchain` 锁定的 Rust 版本做字节级核对。升级工具链后重新构建。若产物字节改变，策略版本也会变化，之前缓存的公开作品和缩略图会在下次读取时更新。更新许可时一并运行 `npm run notices`。
+
+用 `npm run bench:filter` 可在本地对比 Rust/Wasm 和将同一词表逐项交给 JS `includes` 扫描。两者先做归一化并检查样本结论是否一致。Apple Silicon 上 Node 26.13.1 的一次试验中，267 个去重词条、每轮 4 万个合成字段、7 轮中位数分别为 162.2 毫秒和 590.2 毫秒。前者包括编码和写入 Wasm 内存的时间。该结果不能直接用于推算线上吞吐或判断审核准确率。
+
+## OpenRouter
+
+设置 `OPENROUTER_API_KEY` 启用 [Decisions API](https://openrouter.ai/docs/guides/features/decisions)，建议同时设置独立的 `RISK_HASH_KEY`。默认模型 [typesafe/jev-1.16](https://openrouter.ai/typesafe/jev-1.16)。请求使用 `POST /api/v1/decisions`，把用户输入视作不可信状态，按记录提出 [noul 问题](https://openrouter.ai/docs/guides/features/decisions-schema)，每批最多 40 条。部署前应根据自己的中日文样本评估误判率，检查模型当前费率和[零数据留存提供方](https://openrouter.ai/docs/guides/features/zdr)的可用性。
+
+- `DECISION_MODE=auto` 在没有密钥时只用本地规则。`required` 要求可用的模型配置，`off` 禁用远程决策。启用后在首次写入前审核作品、画师、联想结果及动图对应作品。概率达到 0.30 或拒答即不展示。请求失败、协议异常或额度不足会拒绝未完成审核的结果。
+- 搜索先检查强拦截和旧词。普通搜索默认抽检 2%，`DECISION_SAMPLE` 可调。风险分 1、3、6 分别把概率提升至至少 15%、50%、100%。待审词必检。强拦截直接拒绝并增加风险计数，模型判定风险的查询也会增加分数。风险值按 30 分钟窗口重新计算。联想输入不直接发给模型，也不为逐键输入累加风险。
+- D1 或 SQLite 中使用窗口化 HMAC 标识，默认依据请求来源地址，多个使用同一出口的访客可能相互影响。传给模型前遮蔽链接、邮箱、长数字和部分账号。不会主动附带来源地址、登录邮箱、历史或收藏。部分自由文本仍可能包含个人信息，启用外部服务前应向用户说明。
+- `DECISION_DAILY_LIMIT` 默认每天 UTC 600 个模型请求，跨实例共享同一数据库时原子扣减。批数限制无法代替金额上限，建议为 OpenRouter 密钥额外配置预算。生产可在密钥轮换前后用测试样本验证模型、协议、隐私策略和上游限额。

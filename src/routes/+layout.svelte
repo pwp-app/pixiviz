@@ -1,0 +1,148 @@
+<script lang="ts">
+  import '@any-design/anyui/styles/index.css';
+  import '../app.css';
+  import { onMount, untrack } from 'svelte';
+  import { page } from '$app/state';
+  import { afterNavigate } from '$app/navigation';
+  import BackToTop from '#lib/ui/BackToTop.svelte';
+  import { publicPath } from '#lib/links.ts';
+  import { alternateSite } from '#jindan';
+  import { init } from '#lib/client/site.svelte.ts';
+  import Header from '#lib/ui/Header.svelte';
+  import Empty from '#lib/ui/Empty.svelte';
+  import Panels from '#lib/ui/Panels.svelte';
+  import type { LayoutProps } from './$types';
+
+  let { data, children }: LayoutProps = $props();
+  const app = init(untrack(() => data.boot));
+  let focused = $derived(page.url.pathname.startsWith('/pic/'));
+  let alternate = $derived.by(() => {
+    const current = new URL(page.url.href);
+    current.pathname = publicPath(
+      current.pathname === '/offline' ? current.searchParams.get('from') : current.pathname,
+    );
+    return alternateSite(app.config, current);
+  });
+  let dismissed = $state(false);
+  afterNavigate(({ from }) => {
+    app.panel = null;
+    if (from) app.previous = true;
+  });
+  onMount(() => {
+    const cleanup = app.mount();
+    queueMicrotask(() => document.dispatchEvent(new Event('pixiviz:mounted')));
+    return cleanup;
+  });
+</script>
+
+{#if !focused || app.settings.maintenance}<Header />{/if}
+{#if app.update || !app.online || (alternate && !dismissed)}
+  <aside class="banner" aria-label="站点状态">
+    {#if alternate && !dismissed}
+      <span>站点已迁移。换域名前请同步或导出本机记录。</span>
+      <button class="link" onclick={() => (app.panel = 'import')}>备份</button>
+      <a class="link" href={alternate} rel="noreferrer">访问 {new URL(alternate).hostname}</a>
+      <button class="text" onclick={() => (dismissed = true)}>稍后</button>
+    {:else if !app.online}当前离线，已保存的收藏和历史仍可查看。
+    {:else if app.update}
+      新版本已就绪。<button class="link" disabled={!!app.downloads.running} onclick={() => app.activate()}>
+        刷新更新
+      </button>
+    {/if}
+  </aside>
+{/if}
+<main id="content" tabindex="-1">
+  {#if app.settings.maintenance && !['/history', '/collection', '/offline', '/admin'].includes(page.url.pathname)}
+    <Empty title="站点维护中" message={app.settings.maintenance} />
+  {:else}
+    {@render children()}
+  {/if}
+</main>
+{#if !focused}
+  <footer class="wrap">
+    <span>作品版权归原作者所有</span>
+    <div class="actions">
+      {#if app.settings.guide}<a href={app.settings.guide} target="_blank" rel="noreferrer">使用指南</a>{/if}
+      {#if app.settings.sponsor}<a href="/sponsor">发电名录</a>{/if}
+      <button onclick={() => (app.panel = 'privacy')}>隐私说明</button>
+      <button onclick={() => (app.panel = 'install')}>安装应用</button>
+    </div>
+  </footer>
+{/if}
+<BackToTop hasTabBar={!focused} />
+<div class="feedback" role="status" aria-live="polite">
+  {#if app.toast}<div class="toast">{app.toast}</div>{/if}
+</div>
+{#if app.panel && app.panel !== 'notices'}<Panels />{/if}
+
+<style>
+  main {
+    min-height: calc(100svh - var(--header) - 130px);
+    display: flow-root;
+  }
+  main:focus {
+    outline: none;
+  }
+  footer {
+    border-top: 1px solid var(--line);
+    display: flex;
+    padding-block: 26px 36px;
+    padding-right: max(0px, 84px - var(--gutter));
+    justify-content: space-between;
+    gap: 15px;
+    flex-wrap: wrap;
+    color: var(--muted);
+    margin-top: 38px;
+    font-size: 13px;
+  }
+  footer .actions {
+    gap: 22px;
+  }
+  footer a:hover,
+  footer button:hover {
+    color: var(--accent);
+  }
+  .banner {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    justify-content: center;
+    padding: 8px 15px;
+    gap: 0 12px;
+    font-size: 14px;
+    background: var(--tint);
+    box-shadow: var(--edge-shadow);
+  }
+  .feedback {
+    position: fixed;
+    display: grid;
+    place-items: center;
+    bottom: calc(44px + var(--safe));
+    inset-inline: 0;
+    z-index: 50;
+    pointer-events: none;
+  }
+  .toast {
+    max-width: 86vw;
+    padding: 12px 20px;
+    background: var(--text);
+    color: var(--bg);
+    border-radius: var(--a-radius);
+    animation: appear 0.2s ease-out;
+    box-shadow: var(--float-shadow);
+    font-size: 14px;
+  }
+  @media (max-width: 680px) {
+    main {
+      min-height: max(10rem, calc(100svh - var(--header) - 244px - var(--safe)));
+    }
+    .feedback {
+      bottom: calc(94px + var(--safe));
+    }
+    footer {
+      font-size: 12px;
+      margin-top: 20px;
+      padding-block: 20px;
+    }
+  }
+</style>

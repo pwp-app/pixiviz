@@ -1,4 +1,0 @@
-{
-  "pluginsFile": "tests/e2e/plugins/index.js",
-  "fixturesFolder": "tests/e2e/fixture"
-}

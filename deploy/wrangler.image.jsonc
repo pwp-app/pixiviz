@@ -1,0 +1,6 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "pixiviz-image",
+  "main": "../services/worker-image.ts",
+  "compatibility_date": "2026-12-17"
+}

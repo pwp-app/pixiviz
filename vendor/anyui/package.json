@@ -1,0 +1,20 @@
+{
+  "name": "@any-design/anyui",
+  "version": "0.6.0-pixiviz",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    "./svelte": {
+      "types": "./index.d.ts",
+      "svelte": "./index.js",
+      "default": "./index.js"
+    },
+    "./styles/index.css": "./styles/index.css"
+  },
+  "peerDependencies": {
+    "svelte": "^5.56.4",
+    "@iconify/svelte": "^5.2.1",
+    "qrcode": "^1.5.4"
+  }
+}
