@@ -306,7 +306,7 @@
           <p class="muted">导入到 <strong>{destination}</strong></p>
           {#if source === 'pixland'}
             <p class="help">
-              读取时只向 worker.pixland.pwp.app 发送查找标识。旧密码只在本机用于查找和解密，确认合并后才会{target
+              读取时会向 worker.pixland.pwp.app 发送查找标识和本站域名。旧密码仅在本机使用，确认合并后才会{target
                 ? '同步到新账号'
                 : '保存到此浏览器'}。
             </p>

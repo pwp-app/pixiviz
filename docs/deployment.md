@@ -52,6 +52,8 @@ test -n "$PIXIVIZ_DB_ID" && npm run build && npx cf deploy --prebuilt --dry-run 
 
 先在可访问的测试入口执行[线上验收](#线上验收)，确认访问 Pixiv 正常，再到 Workers 的 Domains & Routes 添加[自定义域名](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/)。Cloudflare 负责 DNS 和证书。旧域名若已有 CNAME，先安排切换窗口并保存原记录。全站所有路径交给同一个 Worker，避免 CDN 规则强制缓存 HTML、搜索、账号或配置请求。
 
+有 Pixland 存量用户时，请先完成[原域名迁移验收](migration.md#旧站上线顺序)。在新域名验证登录和同步后，再切换动态目录的首选入口。
+
 ### 接入 GitHub 与 Workers Builds
 
 仓库中的 `Verify` 工作流只执行检查。需要随生产分支自动发布时，先完成首次数据库迁移和密钥配置，再将仓库连接到 [Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/)。在控制台显式填写下列设置，避免默认的 Wrangler 部署命令重复构建或找错入口。

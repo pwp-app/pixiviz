@@ -303,7 +303,9 @@ async function legacyRoute(page: Page, fixture: ReturnType<typeof legacyFixture>
     expect(req.method()).toBe('GET');
     expect(req.postData()).toBeNull();
     expect(req.url() === oldHost + '/userData/' + fixture.saved.userKey).toBe(true);
-    expect(await req.headerValue('referer')).toBeNull();
+    const origin = new URL(page.url()).origin;
+    expect(await req.headerValue('referer')).toBe(origin + '/');
+    expect(await req.headerValue('origin')).toBe(origin);
     expect(await req.headerValue('cookie')).toBeNull();
     return route.fulfill({
       status: calls.status,
@@ -333,7 +335,7 @@ test('saved Pixland login is opt-in, previews only safe records and retries the 
     (saved) => localStorage.setItem('pixland-storage', JSON.stringify(saved)),
     fixture.saved,
   );
-  await page.goto('/collection');
+  await page.goto('/collection?query=private#folder');
   const email = 'saved-' + randomUUID() + '@example.invalid';
   await login(page, email, 'pixland');
   await expect(page.getByRole('dialog')).toContainText(email);

@@ -121,7 +121,9 @@ async function readRemote(key: string, enhanced: string, signal: AbortSignal) {
     credentials: 'omit',
     cache: 'no-store',
     redirect: 'error',
-    referrerPolicy: 'no-referrer',
+    // Pixland validates the referring site. Send only the current origin,
+    // even when importing from a page containing a search term or work ID.
+    referrerPolicy: 'strict-origin',
     signal: AbortSignal.any([signal, AbortSignal.timeout(12000)]),
   });
   if (response.status === 404) throw new Error('legacy_not_found');
