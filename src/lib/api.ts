@@ -41,7 +41,7 @@ export async function call<R extends Route>(
   }
   if (browser) {
     try {
-      await prepareFilter(request);
+      await prepareFilter();
     } catch {
       return { value: null, error: 'moderation_unavailable' };
     }

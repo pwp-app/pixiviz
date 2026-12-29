@@ -617,7 +617,9 @@ pwa(
       return entries.flat().map((r) => new URL(r.url).pathname);
     });
     expect(paths).toContain('/history');
-    expect(paths.some((p) => p.endsWith('.wasm'))).toBe(true);
+    // Rust moderation now travels in the cached JS chunk. Offline access
+    // below must still validate records without a separate Wasm request.
+    expect(paths.some((p) => p.endsWith('.wasm'))).toBe(false);
     expect(paths.some((p) => /^\/(account|v1|jdc|image|pic|announcements|admin)\b/.test(p))).toBe(false);
     await disconnect();
     await page.goto('/history');

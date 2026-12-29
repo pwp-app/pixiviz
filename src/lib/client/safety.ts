@@ -1,16 +1,17 @@
 import { install, ready } from '#core/safety/filter.ts';
-import filterUrl from '#core/safety/filter.wasm?url';
+import filterData from '#core/safety/filter.wasm?url&inline';
 
 let pending: Promise<void> | undefined;
 
-export function prepareFilter(request: typeof fetch = fetch) {
+export function prepareFilter() {
   if (ready()) return Promise.resolve();
-  // The server installs a precompiled module from the Worker entry point.
-  // The browser verifies the same rules before accepting imports or API data.
+  // Ship the exact Rust module in the client chunk. A failed second request
+  // during hydration must not discard a safe SSR page or disable the vault.
   return (pending ??= (async () => {
-    const response = await request(filterUrl, { credentials: 'omit', mode: 'same-origin' });
-    if (!response.ok) throw new Error('moderation_unavailable');
-    install(await WebAssembly.compile(await response.arrayBuffer()));
+    const encoded = filterData.split(';base64,')[1];
+    if (!encoded) throw new Error('moderation_unavailable');
+    const bytes = Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0));
+    install(await WebAssembly.compile(bytes));
   })().finally(() => {
     pending = undefined;
   }));

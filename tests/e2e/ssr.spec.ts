@@ -7,6 +7,10 @@ test('Worker HTML contains the current cover and complete masonry layout before 
   const image = readFileSync('static/favicon.png');
   await page.route('**/image/**', (route) => route.fulfill({ body: image, contentType: 'image/png' }));
   const duplicates: string[] = [];
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname;
+    if (path.endsWith('.wasm')) duplicates.push(path);
+  });
   await page.route('**/v1/**', (route) => {
     duplicates.push(new URL(route.request().url()).pathname);
     return route.abort();
