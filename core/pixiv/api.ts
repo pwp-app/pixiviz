@@ -15,6 +15,7 @@ import { fetchWeb } from './web';
 
 export interface ApiEnv extends DecisionEnv, StorageEnv {
   PIXIV_MODE?: string;
+  PUBLIC_NODE_REVISION?: string;
   SEARCH_DISABLED?: string;
   RECOMMENDATIONS?: string;
   publicSource?: { origin: string; read: (query: Query) => Promise<Result> };
@@ -85,11 +86,17 @@ function response(entry: { data: Payload; source: string }, cache: string, local
 }
 
 export function activePolicy(env: ApiEnv) {
-  if (env.publicSource)
+  if (env.publicSource) {
+    const revision = env.PUBLIC_NODE_REVISION;
+    if (revision !== undefined && !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(revision))
+      throw new Failure(503, 'invalid_node_revision');
+    // A node may change providers or moderation rules without changing origin.
+    const prefix = revision ? '/6/node/' + revision + '/' : '/5/node/';
     return {
       effective: 'node',
-      policy: policyHash + '/5/node/' + env.publicSource.origin + '/' + decisionPolicy(env),
+      policy: policyHash + prefix + env.publicSource.origin + '/' + decisionPolicy(env),
     };
+  }
   const mode = env.PIXIV_MODE || 'auto';
   if (!['app', 'auto', 'web'].includes(mode)) throw new Failure(503, 'invalid_provider');
   const authorized = mode !== 'web' && hasPixivAuth(env);

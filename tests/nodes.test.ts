@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
-import { api } from '../core/pixiv/api';
+import { activePolicy, api } from '../core/pixiv/api';
 import { withdraw } from '../core/pixiv/catalog';
 import { verifyMedia } from '../core/safety/media';
 import { download } from '../src/lib/client/media';
@@ -62,6 +62,33 @@ test('a locally reviewed node response cannot authorize media, snapshots or reco
   assert.equal((await api(req, env)).headers.get('x-pixiviz-cache'), 'hit');
   assert.equal(calls.mock.callCount(), 2);
   assert.equal(sqlite.prepare('SELECT id FROM art_cards').get()?.id, 8904);
+});
+
+test('changing the pinned node revision isolates snapshots and recommendation cards at the same origin', async (t) => {
+  const { DB } = database(t);
+  const guest = { DB, publicSource: pinned() };
+  const app = { ...guest, PUBLIC_NODE_REVISION: 'hk-app-tiered-1' };
+  const rank = local('/v1/illust/rank');
+  const related = local('/v1/illust/related?id=9200&local=1');
+  const calls = t.mock.method(globalThis, 'fetch', async () =>
+    nodeReply({ illusts: Array.from({ length: 14 }, (_, i) => art(9200 + i)), has_more: false }),
+  );
+  assert.ok(activePolicy(guest).policy.endsWith('/5/node/' + a + '/local-1'));
+  assert.equal((await api(rank, guest)).headers.get('x-pixiviz-cache'), 'miss');
+  assert.equal((await api(related, guest)).headers.get('x-pixiviz-source'), 'catalog');
+  assert.equal(calls.mock.callCount(), 1);
+
+  calls.mock.mockImplementation(async () => nodeReply({ illusts: [art(9300)], has_more: false }));
+  for (const env of [app, { ...app, PUBLIC_NODE_REVISION: 'hk-app-tiered-2' }]) {
+    const fresh = await api(rank, env);
+    assert.equal(fresh.headers.get('x-pixiviz-cache'), 'miss');
+    assert.equal((await fresh.json()).illusts[0].id, 9300);
+    assert.equal((await api(rank, env)).headers.get('x-pixiviz-cache'), 'hit');
+    assert.equal((await api(related, env)).headers.get('x-pixiviz-source'), 'node');
+  }
+  for (const revision of ['bad/value', ' space', '-invalid', 'a'.repeat(65)])
+    assert.equal((await api(rank, { ...app, PUBLIC_NODE_REVISION: revision })).status, 503);
+  assert.equal(calls.mock.callCount(), 5);
 });
 
 test('the Worker always sends a search back through the pinned node risk checks', async (t) => {

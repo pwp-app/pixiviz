@@ -24,6 +24,7 @@ const settings = [
   'SEARCH_DISABLED',
   'PUBLIC_DIRECTORY',
   'PUBLIC_NODE',
+  'PUBLIC_NODE_REVISION',
   'JINDAN_MIRRORS',
   'ALLOWED_ORIGINS',
   'SPONSOR_API',
@@ -32,6 +33,9 @@ const settings = [
 export default defineConfig(({ mode }) => {
   const local = mode === 'development' || mode === 'test' || mode === 'preview';
   const value = (name: string) => process.env['PIXIVIZ_' + name] || (local ? process.env[name] : undefined);
+  const revision = value('PUBLIC_NODE_REVISION');
+  if (revision && !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(revision))
+    throw new Error('Invalid PIXIVIZ_PUBLIC_NODE_REVISION');
   const names = (process.env.PIXIVIZ_SECRETS || '').split(',').map((key) => key.trim());
   const mail = process.env.PIXIVIZ_MAIL_FROM;
   const store = value('API_STORAGE') || 'd1';
