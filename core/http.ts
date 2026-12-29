@@ -8,6 +8,14 @@ export class Failure extends Error {
   }
 }
 
+// A gateway denial says nothing about the visibility of an individual work.
+// Keep the public status and stop fallback without recording a withdrawal.
+export class ProviderDenied extends Failure {
+  constructor() {
+    super(403, 'unavailable');
+  }
+}
+
 export function failure(error: unknown) {
   if (error instanceof Failure) return error;
   if (error instanceof Error && ['AbortError', 'TimeoutError'].includes(error.name)) {
@@ -111,8 +119,28 @@ export function statusFailure(response: Response) {
 // One bounded retry for an idempotent fetch that never reached a usable HTTP
 // response. Explicit upstream decisions and all OAuth/model POSTs are final.
 export async function fetchRead(env: ReadOptions, input: URL | string, options: RequestInit, wait = 5000) {
-  const send = env.request ?? fetch;
-  if (options.method && !['GET', 'HEAD'].includes(options.method)) return send(input, options);
+  const send = async (init: RequestInit) => {
+    const result = await (env.request ?? fetch)(input, init);
+    if (result.status === 403) {
+      const html = result.headers.get('content-type')?.split(';')[0].trim().toLowerCase() === 'text/html';
+      const challenge = result.headers.get('cf-mitigated') === 'challenge';
+      const ray = result.headers.get('cf-ray') ?? '';
+      // A support request can use the Ray ID. Never log full URLs, user queries,
+      // authorization headers, response bodies or unvalidated header values.
+      console.warn(
+        'provider-denied',
+        new URL(input).hostname,
+        challenge ? 'challenge' : html ? 'html' : 'other',
+        ...(/^[a-f0-9]{16}-[A-Z]{3}$/.test(ray) ? [ray] : []),
+      );
+      if (challenge || html) {
+        void result.body?.cancel();
+        throw new ProviderDenied();
+      }
+    }
+    return result;
+  };
+  if (options.method && !['GET', 'HEAD'].includes(options.method)) return send(options);
   // Make the public User-Agent explicit across Node and Workers.
   // Identify our public client without forwarding a visitor's browser headers.
   const headers = new Headers(options.headers);
@@ -123,13 +151,7 @@ export async function fetchRead(env: ReadOptions, input: URL | string, options: 
     const deadline = setTimeout(() => controller.abort(new DOMException('Timed out', 'TimeoutError')), wait);
     const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal;
     try {
-      const result = await send(input, { ...options, headers, signal });
-      if (result.status === 403) {
-        // Distinguish an HTML edge denial from a provider API response.
-        // Keep paths, search queries, request headers and response bodies out of logs.
-        const html = result.headers.get('content-type')?.startsWith('text/html');
-        console.warn('provider-denied', new URL(input).hostname, html ? 'html' : 'other');
-      }
+      const result = await send({ ...options, headers, signal });
       if (attempt || ![502, 503, 504].includes(result.status) || result.headers.has('retry-after'))
         return result;
       void result.body?.cancel();

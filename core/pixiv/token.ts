@@ -48,6 +48,7 @@ export function appHeaders(env: Credentials) {
     'User-Agent': env.PIXIV_USER_AGENT || 'PixivIOSApp/7.13.3 (iOS 14.6; iPhone13,2)',
     'App-OS': 'ios',
     'App-OS-Version': '14.6',
+    Accept: 'application/json',
     'Accept-Language': 'zh-CN',
   };
 }

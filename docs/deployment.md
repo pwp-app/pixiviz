@@ -78,6 +78,7 @@ npm run smoke -- --site --api https://new.pixiviz.xyz
 ```
 
 - `PIXIVIZ_DOMAINS` 以逗号分隔完整域名，不含协议、路径或通配符。配置后关闭 workers.dev 与版本预览 URL。每次发布都要列出该 Worker 应继续承载的全部域名。
+- 已接管 [Pixiv 授权池](moderation.md#多账号授权池) 时，在后续构建中保留 `PIXIVIZ_SECRETS=PIXIV_TOKEN_POOL,PIXIV_CLIENT_ID,PIXIV_CLIENT_SECRET,PIXIV_HASH_SECRET,TOKEN_ENCRYPTION_KEY`，有其他可选密钥时追加名称。用 `npx wrangler secret list -c "$config"` 核对绑定。常规更新使用 `npx wrangler deploy -c "$config"`，无需重新提交旧凭据。不要用旧的本地授权快照覆盖已接管刷新的 D1。
 - 预发布阶段只绑定 `new.pixiviz.xyz`。初始目录使用 [directory.integrated.json](../deploy/directory.integrated.json)，按[发布站点配置](migration.md#发布站点配置)生成高于现有版本的 SQL。核对 `/jdc` 返回实际版本，三个 services 列表均为空时使用本站。
 - 切换前在新站实际验证榜单、详情、图片、搜索、离线打开、邮件和账号同步。检查原站的 DNS 冲突、回退记录与旧账号迁移。确认后才把 `pixiviz.xyz` 和 `pixiviz.pwp.app` 加入受管域名列表，验证完再调整目录。若两个入口长期并行且不希望显示迁移提示，保留空 `sites`。
 - 旧站和已安装的旧 PWA 可能直接请求 `pwp.link` 节点。先核实依赖、旧账号轮换进程与实际流量，再停旧节点。旧版图片路径缺少 `/image` 前缀，直接更换 DNS 不能兼容。

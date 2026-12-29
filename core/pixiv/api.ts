@@ -2,7 +2,7 @@ import { rememberResponse } from '../safety/media';
 import { restorePublic } from './public';
 import { policyHash } from '../safety/version';
 import { createHash } from 'node:crypto';
-import { Failure, failure, readOnly } from '../http';
+import { Failure, ProviderDenied, failure, readOnly } from '../http';
 import type { Artwork, Gallery, Payload } from '../contracts';
 import { fetchApp } from './app';
 import { hasPixivAuth } from './token';
@@ -131,10 +131,10 @@ export async function query(q: Query, env: ApiEnv, client = '') {
     if (age < 300) rememberResponse(cached.data, cached.created);
     return response(cached, 'hit', local);
   }
-  let received = false;
+  let stage: 'upstream' | 'review' | 'approved' = 'upstream';
   try {
     const result = await resolve(q, env, effective);
-    received = true;
+    stage = 'review';
     // Independent upstream denials must survive a decision-service outage.
     // Do this first so an old ranking cannot revive a newly restricted ID.
     const localRejections = result.rejected?.length || 0;
@@ -142,6 +142,7 @@ export async function query(q: Query, env: ApiEnv, client = '') {
     await screen(result, env);
     const decisions = result.rejected?.slice(localRejections);
     if (decisions?.length) await withdraw(db, decisions);
+    stage = 'approved';
     if (db) {
       try {
         await excludeWithdrawn(db, result.data, subject);
@@ -168,13 +169,19 @@ export async function query(q: Query, env: ApiEnv, client = '') {
     return response(entry, archive ? 'miss' : 'off', fresh);
   } catch (cause) {
     const error = failure(cause);
-    if (error.status === 403 || error.status === 404) {
+    // An existing withdrawal should expire on its original schedule. A
+    // gateway challenge must not erase a snapshot or extend a withdrawal.
+    if (
+      stage !== 'approved' &&
+      !(error instanceof ProviderDenied) &&
+      (error.status === 403 || error.status === 404)
+    ) {
       if (q.id && (q.route === 'illust/detail' || (q.route === 'ugoira/meta' && error.code === 'filtered'))) {
         await withdraw(db, [Number(q.id)]).catch(() => {});
       }
       if (cached) await archive?.delete(key).catch(() => {});
     }
-    if (!received && (error.status >= 500 || error.status === 429)) {
+    if (stage === 'upstream' && (error.status >= 500 || error.status === 429)) {
       if (cached) return response(cached, 'stale', local);
       if (local.length) return recommendations(false);
       if (names && effective === 'auto' && error.status >= 500 && !error.code.startsWith('moderation_'))

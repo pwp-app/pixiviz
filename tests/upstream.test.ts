@@ -153,6 +153,84 @@ test('guest requests identify this client and never expose an upstream denial pa
   );
 });
 
+test('gateway denials fail closed without expiring grants or withdrawing a work', async (t) => {
+  const { DB, sqlite } = database(t);
+  const log = t.mock.method(console, 'warn', () => {});
+  const path = local('/v1/illust/detail?id=125');
+  let snapshot = '';
+  let attempts = 0;
+  const env = {
+    DB,
+    API_STORAGE: 'r2',
+    ARCHIVE: {
+      async get() {
+        return snapshot ? { text: async () => snapshot } : null;
+      },
+      async put(_: string, body: string) {
+        snapshot = body;
+      },
+      async delete() {
+        snapshot = '';
+      },
+    },
+    PIXIV_TOKEN_POOL: JSON.stringify([
+      { id: 'one', accessToken: 'first' },
+      { id: 'two', accessToken: 'second' },
+    ]),
+    request: mock((url, init) => {
+      attempts++;
+      assert.equal(url.hostname, 'app-api.pixiv.net');
+      assert.equal(new Headers(init.headers).get('accept'), 'application/json');
+      if (attempts === 2)
+        return new Response('private', {
+          status: 403,
+          headers: { 'cf-mitigated': 'challenge', 'cf-ray': 'fedcba9876543210-SIN' },
+        });
+      if (attempts === 3)
+        return new Response('private', {
+          status: 403,
+          headers: { 'content-type': 'Text/HTML; charset=utf-8', 'cf-ray': 'private' },
+        });
+      return Response.json({ illust: art(125) });
+    }),
+  };
+  assert.equal((await api(path, env)).status, 200);
+  snapshot = JSON.stringify({ ...JSON.parse(snapshot), created: Date.now() - 3600000 });
+  const original = snapshot;
+  for (const attempt of [2, 3]) {
+    const response = await api(path, env);
+    assert.equal(response.status, 403);
+    assert.deepEqual(await response.json(), { error: 'unavailable' });
+    assert.equal(attempts, attempt);
+    assert.equal(snapshot, original);
+    for (const table of ['art_withdrawals', 'pixiv_tokens']) {
+      assert.equal(sqlite.prepare('SELECT count(*) n FROM ' + table).get()?.n, 0);
+    }
+  }
+  assert.deepEqual(
+    log.mock.calls.map((c) => c.arguments),
+    [
+      ['provider-denied', 'app-api.pixiv.net', 'challenge', 'fedcba9876543210-SIN'],
+      ['provider-denied', 'app-api.pixiv.net', 'html'],
+    ],
+  );
+  assert.equal((await api(path, env)).status, 200);
+});
+
+test('a historical withdrawal blocks fresh data without renewing the original timestamp', async (t) => {
+  const { DB, sqlite } = database(t);
+  const checked = Math.floor(Date.now() / 1000) - 600;
+  sqlite.prepare('INSERT INTO art_withdrawals(id, checked) VALUES(?,?)').run(126, checked);
+  const result = await api(local('/v1/illust/detail?id=126'), {
+    DB,
+    PIXIV_ACCESS_TOKEN: 'test',
+    request: mock(() => Response.json({ illust: art(126) })),
+  });
+  assert.equal(result.status, 403);
+  assert.deepEqual(await result.json(), { error: 'filtered', sensitive: true });
+  assert.equal(sqlite.prepare('SELECT checked FROM art_withdrawals WHERE id=126').get()?.checked, checked);
+});
+
 test('auto mode does not change provider on a denial, deletion or rate limit', async () => {
   for (const status of [403, 404, 429]) {
     const hosts: string[] = [];

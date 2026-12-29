@@ -17,6 +17,8 @@
 
 幂等读取对网络中断和部分网关错误最多重试一次。`auto` 在 App 临时故障时可退回公开接口，画师搜索可退回本地索引。403、404 和频率限制均保留原有决定。授权刷新、发信和模型 POST 不会自动重放。
 
+排查 403 时，使用 `wrangler tail` 查看 `provider-denied` 事件。事件只包含上游主机、响应分类和可选的 Ray ID。`challenge` 表示上游明确返回 [Cloudflare 验证页](https://developers.cloudflare.com/cloudflare-challenges/challenge-types/challenge-pages/detect-response/)，`html` 仅表示收到 HTML，无法仅凭格式判断拒绝原因。两者均向请求方返回 403，不切换账号、不返回旧快照，也不会把作品误记为下架。保留请求时间和 Ray ID，向上游确认接入条件。切换域名前须从目标 Worker 实测榜单、详情和图片。
+
 ### 多账号授权池
 
 在一体站或独立 API 中设置单个服务端密钥 `PIXIV_TOKEN_POOL`。内容为 JSON 数组，每项对应一个独立授权。以下均为占位符。
