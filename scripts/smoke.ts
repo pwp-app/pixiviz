@@ -1,6 +1,8 @@
 import { strict as assert } from 'node:assert';
 import { parseArgs } from 'node:util';
 import { readFile } from 'node:fs/promises';
+import { parseDirectory } from '#jindan';
+import { decodeSettings } from '../src/lib/directory';
 import { install } from '../core/safety/filter';
 import { restorePublic } from '../core/pixiv/public';
 import { imagePath } from '../core/images';
@@ -15,6 +17,7 @@ const { values } = parseArgs({
     images: { type: 'string' },
     id: { type: 'string', default: '61919630' },
     split: { type: 'boolean', default: false },
+    site: { type: 'boolean', default: false },
   },
 });
 function origin(input: string) {
@@ -30,6 +33,10 @@ const api = origin(values.api);
 const images = origin(values.images || values.api);
 const id = values.id;
 assert.match(id, /^[1-9]\d{0,14}$/);
+assert.ok(
+  !values.site || !values.split,
+  'Use --site for the integrated app or --split for independent services',
+);
 install(new WebAssembly.Module(Uint8Array.from(await readFile('core/safety/filter.wasm'))));
 async function get(endpoint: string, expected = 200) {
   const start = performance.now();
@@ -45,18 +52,24 @@ async function get(endpoint: string, expected = 200) {
     result.headers.get('x-pixiviz-source') || '',
     result.headers.get('x-pixiviz-cache') || '',
   );
-  assert.equal(result.status, expected);
+  assert.equal(result.status, expected, new URL(endpoint).pathname + ' returned ' + result.status);
   assert.equal(result.headers.get('set-cookie'), null);
   return result;
 }
 async function call<R extends Route>(route: R, params: Record<string, string> = {}) {
   const result = await get(api + '/v1/' + route + '?' + new URLSearchParams(params));
+  const cache = result.headers.get('x-pixiviz-cache');
+  assert.notEqual(
+    cache,
+    'write-failed',
+    route + ' failed to persist data. Check migrations and storage bindings.',
+  );
   const raw = await result.json();
   const data = restorePublic({ route, id: params.id }, raw);
   assert.ok(data);
   if ('illusts' in data) assert.equal(data.illusts.length, raw.illusts.length);
   if (route.includes('search')) assert.match(result.headers.get('cache-control') || '', /no-store/);
-  return data as Responses[R];
+  return { data: data as Responses[R], cache };
 }
 assert.equal((await (await get(api + '/v1/ping')).json()).pong, 1);
 assert.ok((await (await get(images + '/image/health')).json()).ok);
@@ -64,16 +77,40 @@ if (values.split) {
   await get(api + '/image/health', 404);
   await get(images + '/v1/ping', 404);
 }
+if (values.site) {
+  // /jdc can fall back to a default directory during a D1 outage.
+  // The announcement feed also exercises the most recent database migration.
+  const feed = await (await get(api + '/announcements')).json();
+  assert.ok(Array.isArray(feed.announcements));
+  const envelope = await (await get(api + '/jdc')).json();
+  assert.equal(envelope.code, 0);
+  const directory = parseDirectory(envelope.data, 'pixiviz', decodeSettings);
+  console.log('Directory revision', directory.revision);
+  const manifest = await (await get(api + '/manifest.webmanifest')).json();
+  assert.equal(manifest.scope, '/');
+  const worker = await get(api + '/service-worker.js');
+  assert.match(worker.headers.get('content-type') || '', /javascript/);
+  assert.ok((await worker.text()).trim());
+  const admin = await get(api + '/admin', 403);
+  assert.match(admin.headers.get('cache-control') || '', /no-store/);
+  await admin.body?.cancel();
+}
 const denied = await get(api + '/v1/illust/search?word=R18', 403);
 assert.equal((await denied.json()).error, 'filtered');
 await get(images + '/image/invalid', 400);
-const { illust } = await call('illust/detail', { id });
+const first = await call('illust/detail', { id });
+const { illust } = first.data;
 assert.equal(illust.id, Number(id));
-await call('illust/detail', { id });
+const again = await call('illust/detail', { id });
+assert.equal(
+  again.cache,
+  first.cache === 'off' ? 'off' : 'hit',
+  'Unexpected cache state on repeated detail request',
+);
 const file = await get(images + '/image' + imagePath(illust.image_urls.large));
 assert.match(file.headers.get('content-type') || '', /^image\/(jpeg|png|webp|avif|gif)/);
 assert.ok((await file.arrayBuffer()).byteLength > 256);
-const { user } = await call('user/detail', { id: String(illust.user.id) });
+const { user } = (await call('user/detail', { id: String(illust.user.id) })).data;
 assert.equal(user.id, illust.user.id);
 await call('user/illusts', { id: String(user.id) });
 await call('illust/rank', { mode: 'day' });

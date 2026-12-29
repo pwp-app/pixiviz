@@ -18,35 +18,66 @@
 
 ## 一体版 Cloudflare
 
-本项目使用 [SvelteKit Cloudflare 适配器](https://svelte.dev/docs/kit/adapter-cloudflare) 和 [Cloudflare CLI](https://developers.cloudflare.com/cf/projects/)。`cloudflare.config.ts` 决定构建时的绑定。先建立数据库并应用迁移，再引入流量。命令中的 `PIXIVIZ_DB_ID` 要填刚创建的真实 D1 ID，切勿使用本机模拟 ID。
+默认只需一个 Worker 和一份 D1 数据库，即可上线访客浏览、站内图片代理、本机收藏和动态目录。公开邮箱登录还需准备发信域名和账号密钥。Pixiv 授权、OpenRouter、R2 和独立镜像均可按需启用。
+
+### 准备生产数据库
+
+在仓库根目录通过 [Cloudflare CLI](https://developers.cloudflare.com/cf/projects/) 登录目标账号。首次部署创建 `pixiviz`，已有数据库直接复用。将目标库的 UUID 填入 `PIXIVIZ_DB_ID`，切勿使用本机模拟 ID。
 
 ```sh
 npm ci
 npx cf auth login
+# 仅新建环境时执行
 npx cf d1 create --name pixiviz
 export PIXIVIZ_DB_ID='<D1 database ID>'
 npx cf d1 migrations list "$PIXIVIZ_DB_ID"
-npx cf d1 migrations apply "$PIXIVIZ_DB_ID"
-npm run build
-npx cf deploy --dry-run --prebuilt
 ```
 
-以上 D1 命令默认使用远程数据库，只有部署步骤为预检。确认项目名、资源、域名和部署目标后执行 `npx cf deploy --prebuilt`。已有数据库升级前先做备份，按序应用新增的 [D1 迁移](https://developers.cloudflare.com/d1/reference/migrations/)。自定义域名在 Workers 的 Domains & Routes 配置，使用同一 Worker 处理所有路径。不要让额外的 CDN 规则强制缓存 HTML、搜索、账号或配置请求。
+[D1 迁移](https://developers.cloudflare.com/d1/reference/migrations/)默认操作远程数据库。已有数据时先备份，确认账号、数据库和待应用文件，再按序应用全部迁移，直到 `list` 不再显示待执行项。全站需要包括账号和公告在内的全部表。
+
+```sh
+npx cf d1 migrations apply "$PIXIVIZ_DB_ID"
+npx cf d1 migrations list "$PIXIVIZ_DB_ID"
+```
+
+### 预检与发布
+
+[SvelteKit Cloudflare 适配器](https://svelte.dev/docs/kit/adapter-cloudflare) 在构建时从 `cloudflare.config.ts` 读取绑定。先配置本次所需的 `PIXIVIZ_*` 变量，再生成预构建目录。每次部署都要重新确认生产库 ID、存储模式、邮件和其他绑定。`--dry-run` 只检查本次产物，无法证明远程库已经迁移或邮件可以送达。
+
+```sh
+test -n "$PIXIVIZ_DB_ID" && npm run build && npx cf deploy --prebuilt --dry-run --no-provision
+```
+
+确认预检列出的 Worker 为 `pixiviz`，`DB` 指向已迁移的目标库。正式发布无新增密钥的版本使用 `npx cf deploy --prebuilt --no-provision`。也可用 `npm run deploy` 重新构建并执行同样的发布。此命令会切换线上流量。`--no-provision` 关闭 CLI 自动创建资源的行为，避免因遗漏标识而创建空库。首次上传密钥时按照下文的邮件示例发布。
+
+先在可访问的测试入口执行[线上验收](#线上验收)，确认访问 Pixiv 正常，再到 Workers 的 Domains & Routes 添加[自定义域名](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/)。Cloudflare 负责 DNS 和证书。旧域名若已有 CNAME，先安排切换窗口并保存原记录。全站所有路径交给同一个 Worker，避免 CDN 规则强制缓存 HTML、搜索、账号或配置请求。
+
+### 接入 GitHub 与 Workers Builds
+
+仓库中的 `Verify` 工作流只执行检查。需要随生产分支自动发布时，先完成首次数据库迁移和密钥配置，再将仓库连接到 [Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/)。在控制台显式填写下列设置，避免默认的 Wrangler 部署命令重复构建或找错入口。
+
+| 设置                          | 值                                                                                            |
+| ----------------------------- | --------------------------------------------------------------------------------------------- |
+| Worker 名称、生产分支、根目录 | `pixiviz`、`master`、仓库根目录                                                               |
+| Build command                 | `test -n "$PIXIVIZ_DB_ID" && npm run build`                                                   |
+| Deploy command                | `npx cf deploy --prebuilt --no-provision`                                                     |
+| 构建变量                      | `PIXIVIZ_DB_ID` 及本次使用的 `PIXIVIZ_MAIL_FROM`、`PIXIVIZ_API_STORAGE`、`PIXIVIZ_SECRETS` 等 |
+| 运行时密钥                    | 在目标 Worker 管理 `AUTH_SECRET` 和其他密钥。`PIXIVIZ_SECRETS` 只填名称                       |
+
+后续涉及表结构变更时，先在隔离环境验证新旧版本对迁移的兼容性，再对生产库应用迁移。上述构建命令不会自动执行数据库迁移。预览分支单独使用测试库、存储桶和测试密钥，尚未隔离时可先关闭分支预览。
 
 ### 邮箱登录
 
-1. 在 [Cloudflare Email Service](https://developers.cloudflare.com/email-service/api/send-emails/workers-api/) 设置并验证发信域名。公开注册需要支持向任意收件人发送邮件的付费方案。免费方案仅适合已验证收件人的测试，参见[发送限制](https://developers.cloudflare.com/email-service/platform/limits/)。
+1. 在 [Cloudflare Email Sending](https://developers.cloudflare.com/email-service/get-started/send-emails/) 中选择由 Cloudflare DNS 托管的域名，核对退信 MX、SPF 和 DKIM 记录。向任意用户发送验证码需要 Workers Paid 和已验证的发信域名。免费方案或使用 `workers.dev` 发件地址时，只能向账号内已验证的收件地址发信，参见[发送限制](https://developers.cloudflare.com/email-service/platform/limits/)。
 2. 在生产密钥管理器中生成 32 个随机字节，Base64 编码为 `AUTH_SECRET`。使用受保护的生产文件 `.secrets/production.env` 或平台密钥注入，确保该文件只有部署账号可读。开发环境和生产环境应使用独立密钥。`AUTH_SECRET` 丢失会使已有密文无法恢复。
 3. 构建前设置 `PIXIVIZ_MAIL_FROM` 为已验证的发件地址。配置会启用 `EMAIL` 发送绑定，声明 `AUTH_SECRET` 并设置 `EMAIL_FROM`。无需部署额外的收信转发器。没有发件地址时，网站保留本机收藏和历史功能。
 
 ```sh
 export PIXIVIZ_MAIL_FROM='login@example.org'
-npm run build
-npx cf deploy --prebuilt --dry-run
-npx cf deploy --prebuilt --secrets-file .secrets/production.env
+test -n "$PIXIVIZ_DB_ID" && npm run build && npx cf deploy --prebuilt --dry-run --no-provision
 ```
 
-最后一行会真正发布。CLI 的预检可以检查打包和资源绑定，实际发信仍需在有权限的账号与域名上验收。不要将 `.dev.vars` 用于生产部署。登录和轮换细节见[账号迁移](migration.md#邮箱账号与同步)。
+确认预检包含 `EMAIL`、`EMAIL_FROM` 和 `AUTH_SECRET` 后，使用 `npx cf deploy --prebuilt --no-provision --secrets-file .secrets/production.env` 上传密钥并正式发布。不要将 `.dev.vars` 用于生产部署。用受控邮箱验证收信、登录和跨设备同步，轮换密钥前查看[账号迁移](migration.md#邮箱账号与同步)。
 
 ### 公告管理
 
@@ -81,6 +112,22 @@ RETURNING id, role;
 | `SPONSOR_API`                                                                | 可选的 HTTPS 发电服务根路径，兼容 `/current` 和 `/allSponsors`。还需在目录里打开 `settings.sponsor`                                   |
 
 敏感选项的**名称**填入 `PIXIVIZ_SECRETS`，内容经平台密钥管理或部署时 `--secrets-file` 提供。发信启用时 `AUTH_SECRET` 已自动声明。例如要启用模型和隔离风险计数，先设置 `PIXIVIZ_SECRETS=OPENROUTER_API_KEY,RISK_HASH_KEY`，再重新构建和上传对应生产密钥。不要将任何秘密写入公开配置、源文件或客户端环境。
+
+### R2 快照与 JinDan 镜像
+
+两项功能可以分别启用。先在目标 Cloudflare 账号开通 R2。如使用 Wrangler 操作远程资源，先确认 Wrangler 已获目标账号授权。
+
+- 要在 R2 保存 **API 快照**，在控制台或用 `npx wrangler r2 bucket create pixiviz-api` 创建私有桶，给 `public/v3/` 设置[对象生命周期](https://developers.cloudflare.com/r2/buckets/object-lifecycles/)，至少保留一天。主站构建前设置 `PIXIVIZ_API_STORAGE=r2`，确认预检列出 `ARCHIVE`。账号、公告和推荐索引继续使用原 D1。
+- 主站直接提供 `/jdc`。要为它增加**备用目录**，创建单独的 `jindan-public` 桶，按 [JinDan 镜像说明](https://github.com/backrunner/jindan#optional-mirror-on-cloudflare) 核对 `DIRECTORIES` 绑定和 `APP=pixiviz`。保持桶私有，由镜像 Worker 对外提供目录。不要把 API 快照或密钥放入该桶。
+
+在 Pixiviz 仓库按[动态目录说明](migration.md#发布站点配置)准备好 `.local/site.json`，使用与主站当前有效配置相同的版本号生成镜像。以下命令会写入远程对象，示例版本为 1。
+
+```sh
+npm run --silent directory -- .local/site.json 1 --mirror > .local/directory.json &&
+  npx wrangler r2 object put jindan-public/directory.json --remote --file .local/directory.json --content-type application/json
+```
+
+在 JinDan 仓库运行 `npm ci`，预检后执行 `npx wrangler deploy -c packages/worker/wrangler.toml`。确认镜像地址的 `GET /jdc` 返回正确版本，再把镜像的 HTTPS 来源填入主站的 `PIXIVIZ_JINDAN_MIRRORS` 并重新构建发布。静态目录会在生成后 24 小时失效，需提前重新生成并上传。变更内容时同步递增两边的版本号。
 
 ## 只部署 Worker
 
@@ -134,6 +181,21 @@ npm run test:cloudflare
 
 按 [Workers 平台限制](https://developers.cloudflare.com/workers/platform/limits/) 核对未压缩的 Worker 代码大小（64 MiB）、单个静态文件（25 MiB）和免费版静态文件数（20,000 个）。运行时 CPU、内存及请求数量仍受套餐限制。上线前应在实际套餐查看首页 SSR、搜索和批量审核的 CPU 时间与错误率。
 
-- API 健康检查为 `GET /v1/ping`，图片代理为 `GET /image/health`。
-- `npm run smoke -- --api https://gallery.example.org` 通过真实公开接口检查读取、拦截、图片和推荐。两个服务位于不同域名时加 `--images https://img.example.org --split`，还会断言互相的路由返回 404。此命令会访问上游，若站点启用了模型也会消耗审核额度。
-- 用 `npm run build:services` 查看独立构建，`dist/*.inputs.json` 记录入口依赖。构建脚本会在图片服务引入 Pixiv API 或数据库，或 API 引入图片服务时失败。
+用 `npm run build:services` 查看独立构建，`dist/*.inputs.json` 记录入口依赖。构建脚本会在图片服务引入 Pixiv API 或数据库，或 API 引入图片服务时失败。
+
+### 线上验收
+
+`GET /v1/ping` 和 `GET /image/health` 可以确认服务在运行。进一步验收时按实际部署拓扑选择以下一条命令。检查使用公开访客请求，不携带账号 Cookie，也不会发送邮件。可能产生上游请求、缓存写入及模型费用。
+
+```sh
+# 一体版，额外检查公告表、动态目录、PWA 和管理页匿名访问限制
+npm run smoke -- --api https://gallery.example.org --site
+
+# 同一域名下的独立 API 和图片代理，例如 Caddy
+npm run smoke -- --api https://services.example.org
+
+# 两个独立域名，同时验证各自只开放对应路由
+npm run smoke -- --api https://api.example.org --images https://img.example.org --split
+```
+
+检查覆盖作品、搜索、拦截、图片和推荐。使用默认持久化时，第二次请求同一作品详情应为 `hit`。主动关闭存储时应连续两次为 `off`。如出现 `write-failed`，即使 HTTP 状态为 200 也会判为失败，请核对迁移、存储绑定及配额。配置过动态目录时，确认打印的版本号与线上预期一致。默认示例作品若已下架，可用 `--id` 指定另一件公开的全年龄作品。

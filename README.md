@@ -50,6 +50,8 @@ npm run test:e2e
 
 `npm run test:cloudflare` 会构建站点、预检一体版和独立 Worker，并在本地 workerd 上运行生成的部署包。测试使用临时 D1、按配置启用的本地 R2 和模拟上游，无需连接生产资源。详见[Cloudflare 验收](docs/deployment.md#验收)。
 
+安装 Chromium 后可运行 `npm run bench:site`。它在本地 workerd 和临时 D1 上对比空缓存与热缓存，使用 50 幅榜单、30 幅推荐和固定的模拟网络延迟，分别统计首页首包、热缓存请求耗时、首屏脚本字节与图片请求数。测试在 390 和 1360 像素宽度下用占位图片统计请求，关闭了 Service Worker。耗时包含本机进程通信与存储读写，不能据此推算生产 CPU 账单。
+
 运行 `npm run preview` 可使用开发数据库体验安装和离线功能。该命令会创建单独模式的预览构建，部署前须重新运行 `npm run build`。浏览器测试使用单独的本地 D1、模拟邮件、桌面 Chromium、Firefox 和移动 WebKit。测试会等待真实的验证码重发间隔。公开上游探测为单独的可选步骤，确保开发服务已启动后运行 `npm run smoke -- --api http://127.0.0.1:5173`。将端口换成实际端口。
 
 同级检出 `../anyui` 和 `../jindan` 后，运行 `npm run sync:ui` 或 `npm run sync:jindan` 更新本地快照。追加 `-- --check` 可只做差异检查。词库更新流程见[过滤器构建](docs/moderation.md#更新词库)。
