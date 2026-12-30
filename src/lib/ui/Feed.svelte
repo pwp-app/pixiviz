@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, tick, untrack, type Snippet } from 'svelte';
-  import { Skeleton } from '@any-design/anyui/svelte';
+  import Loader from '@lucide/svelte/icons/loader-circle';
   import { invalidateAll, snapshot } from '$app/navigation';
   import type { Gallery as Batch } from '#core/contracts.ts';
   import { call, type Params, type Result } from '#lib/api.ts';
@@ -39,6 +39,7 @@
   let more = $state(seed?.has_more || false);
   let current = $state(seed?.local_only ? 0 : 1);
   let loading = $state(false);
+  let showProgress = $state(false);
   let failure = $state('');
   let emptyPages = 0;
   let knownIds: Set<number> | undefined;
@@ -95,6 +96,8 @@
     if (!canLoad || loading || controller.signal.aborted) return;
     loading = true;
     failure = '';
+    // Keep fast pages silent, including for the live region. Never delay the cards.
+    const progress = setTimeout(() => (showProgress = true), 200);
     try {
       const page = current + 1;
       const result = await call(fetch, app.config, route, { ...params, page }, controller.signal);
@@ -114,6 +117,8 @@
     } catch {
       if (!controller.signal.aborted) failure = '加载下一页失败。';
     } finally {
+      clearTimeout(progress);
+      showProgress = false;
       loading = false;
     }
   }
@@ -128,7 +133,9 @@
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) void next();
       },
-      { rootMargin: '600px 0px' },
+      // The next cards fill shorter columns before the end of the grid.
+      // Fetch their dimensions ahead of the 600px thumbnail reveal margin.
+      { rootMargin: '0px 0px 900px' },
     );
     observer.observe(target);
     return () => observer.disconnect();
@@ -145,18 +152,16 @@
   {:else if !more}
     <Empty title={empty} message={route === 'illust/search' ? '试试其他关键词或匹配方式。' : undefined} />
   {/if}
-  {#if canLoad || !children}
+  {#if canLoad || (!children && items.length)}
     <div class="tail" bind:this={target} aria-live="polite">
       {#if canLoad}
         {#if failure}<span>{failure}</span>{/if}
-        {#if loading}
-          <div class="placeholders" aria-label="正在加载">
-            {#each Array(5) as _, i (i)}<Skeleton shape="block" style="height:110px; width:100%;" />{/each}
-          </div>
-        {:else if !previewLimit || failure}
+        {#if showProgress}
+          <span class="row progress"><Loader class="spin" size={16} aria-hidden="true" />正在加载作品…</span>
+        {:else if !loading && (!previewLimit || failure)}
           <button class="btn" onclick={next}>{failure ? '重新加载' : '加载更多'}</button>
         {/if}
-      {:else if items.length}
+      {:else}
         <span>已显示全部作品</span>
       {/if}
     </div>
@@ -168,14 +173,17 @@
     display: flex;
     flex-direction: column;
     align-items: center;
+    justify-content: center;
+    min-height: 52px;
     color: var(--muted);
     font-size: 14px;
     gap: 12px;
     padding-top: 12px;
   }
-  .placeholders {
-    display: flex;
-    width: 100%;
-    gap: var(--gap);
+  .progress {
+    animation: appear 0.16s backwards;
+  }
+  .progress :global(svg) {
+    color: var(--accent);
   }
 </style>

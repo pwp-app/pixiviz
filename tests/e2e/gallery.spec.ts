@@ -178,6 +178,50 @@ test('dynamic cover, masonry pagination and a visible back button outside the ar
   expect(errors).toEqual([]);
 });
 
+test('pagination waits quietly and keeps the masonry and footer stable on a slow page', async ({ page }) => {
+  await page.clock.install();
+  const { pages, errors } = await galleryPage(page);
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('link', { name: '排行榜' }).click();
+  const cards = page.locator('article');
+  await expect(cards).toHaveCount(30);
+  const tail = page.locator('.tail');
+  const height = () => page.evaluate(() => document.documentElement.scrollHeight);
+  const originalHeight = await height();
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => (release = resolve));
+  await page.route('**/v1/illust/rank?**', async (route) => {
+    await pending;
+    await route.fallback();
+  });
+  await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 1000));
+  const positions = () =>
+    cards.evaluateAll((elements) => elements.slice(0, 30).map((el) => el.getBoundingClientRect().toJSON()));
+  let before;
+  try {
+    // The page request starts before the tail reaches the thumbnail reveal margin.
+    await tail.evaluate((el) => scrollBy(0, el.getBoundingClientRect().top - innerHeight - 750));
+    await expect(tail.getByRole('button')).toHaveCount(0);
+    await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+    before = await positions();
+    await page.clock.runFor(150);
+    await expect(tail).toBeEmpty();
+    expect(await height()).toBe(originalHeight);
+    await page.clock.runFor(100);
+    await expect(tail).toHaveText('正在加载作品…');
+    await expect(tail).toBeInViewport();
+    await expect(cards).toHaveCount(30);
+    expect(await height()).toBe(originalHeight);
+  } finally {
+    release();
+  }
+  await expect(cards).toHaveCount(60);
+  await expect(tail).toHaveText('已显示全部作品');
+  // Identical viewport coordinates also guard against a scroll jump on append.
+  expect(await positions()).toEqual(before);
+  expect(pages.filter((entry) => entry === 'illust/rank-2')).toHaveLength(1);
+  expect(errors).toEqual([]);
+});
+
 test('back stops at discovery after returning to a directly opened work', async ({ page }) => {
   await galleryPage(page);
   await page.goto('/pic/41000');
