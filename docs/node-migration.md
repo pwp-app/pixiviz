@@ -2,27 +2,27 @@
 
 ## 正式入口与节点
 
-正式站使用 `pixiviz.xyz` 和 `pixiviz.pwp.app`。两个入口共用 [SvelteKit Worker 和 D1](deployment.md#使用已有-wrangler-登录发布一体站)，各自提供同源的账号、公告、动态目录和 PWA。香港的 `edge.pixiviz.xyz` 是唯一公开数据节点。切换域名沿用 D1 目录第 2 版、原有设置和节点版本 `hk-app-tiered-1`，无需重新发布目录。
+正式站使用 `pixiviz.xyz` 和 `pixiviz.pwp.app`。两个入口共用 [SvelteKit Worker 和 D1](deployment.md#使用已有-wrangler-登录发布一体站)，各自提供同源的账号、公告、动态目录和 PWA。D1 目录第 4 版向浏览器提供香港和 RackNerd 两个节点。首屏按目录顺序优先香港，同源 API 和图片回源仍固定到香港的 `hk-app-tiered-1`。
 
 核对两个入口的 `/jdc`，其中 `sites` 和 `settings.migrateFrom` 均应为空，两个站点之间不提示搬迁。以下为目录中与节点相关的字段。未来调整线路时再按[发布站点配置](migration.md#发布站点配置)增加目录版本，保留其余字段。
 
 ```json
 {
   "services": {
-    "api": ["https://edge.pixiviz.xyz"],
-    "images": ["https://edge.pixiviz.xyz"],
-    "downloads": ["https://edge.pixiviz.xyz"]
+    "api": ["https://edge.pixiviz.xyz", "https://edge2.pixiviz.xyz"],
+    "images": ["https://edge.pixiviz.xyz", "https://edge2.pixiviz.xyz"],
+    "downloads": ["https://edge.pixiviz.xyz", "https://edge2.pixiviz.xyz"]
   }
 }
 ```
 
 - 在同一域名按路径分流。`/v1/*` 交给 API 容器，`/image/*` 交给图片容器，预览、原图和动图下载共用后者。保留路径前缀及 `Origin`、`Vary`、`Range`，避免重定向和交互式验证。已有 Apache 监听 80/443 时可反代至回环端口，无需再让 Caddy 占用这两个端口。
 - API 和图片容器均设 `ALLOWED_ORIGINS=https://pixiviz.xyz,https://pixiviz.pwp.app`，同步调整反代上的 `Timing-Allow-Origin`。保留无 Referer 的首屏请求。站点如另设 CSP，检查 `connect-src` 和 `img-src`。
-- 扩容时使用同级的 `edge2.pixiviz.xyz`、`edge3.pixiviz.xyz`，逐台验收后将 HTTPS 来源追加到能够承接的服务列表。每台独立回源、监控和回退。同一账号的刷新凭据只交给一个[授权池](moderation.md#多账号授权池)，旧服务即使没有流量也可能定时刷新。
+- 再次扩容时使用同级的 `edge3.pixiviz.xyz` 等域名，逐台验收后将 HTTPS 来源追加到能够承接的服务列表。每台独立回源、监控和回退。同一账号的刷新凭据只交给一个[授权池](moderation.md#多账号授权池)，旧服务即使没有流量也可能定时刷新。
 
 ### 首次接入记录
 
-2026-12-29 在 `new.pixiviz.xyz` 验收时向 D1 发布了目录第 2 版，三个服务列表如上。第 1 版使用本站服务，回退前先确认本站的上游可用性。
+2026-12-29 在 `new.pixiviz.xyz` 验收时向 D1 发布了目录第 2 版，三个服务列表均只含香港节点。第 1 版使用本站服务，回退前先确认本站的上游可用性。
 
 香港节点使用 Cloudflare 代理和 Apache HTTPS 虚拟主机，证书由 Certbot 续签。两个 Docker 服务只发布回环端口，分别使用 `api`、`image-proxy` 构建目标。首次接入时为访客模式，未分发 Pixiv 刷新凭据或模型密钥。独立 API 将审核后的快照与推荐索引保存在自己的 SQLite 数据卷。站点的账号和配置保存在 Cloudflare D1，两个存储之间没有自动复制。
 
@@ -34,6 +34,14 @@
 - API 的 `DECISION_MODE=tiered` 优先使用免费决策模型。本站点每日总请求上限 600 次，付费上限 10 次，仅用于免费额度耗尽后的必检搜索。统计实际调用时需分别核对配额预留与上游账单。
 - 反代只在此虚拟主机上信任来自 [Cloudflare 官方网段](https://www.cloudflare.com/ips/)的访客地址头，删除外来转发链后由 Apache 重建。网段变更后更新信任列表，检查 Apache 配置并平滑重载。
 - 访客容器已停用，保留回退配置。回退前核对新撤回记录和审核策略，切换时更换 Worker 的节点版本。回退仅改变公开服务，不会把刷新职责交还给旧实例。
+
+### RackNerd 接入
+
+2026-12-30 在 RackNerd 用 `eee30d5` 构建独立 API 和图片代理，部署目录为 `/opt/pixiviz-edge`。第 3 版先开放图片和下载，第 4 版在免费审核与 App 接口通过验收后加入 API。回退时从最新目录的对应列表中移除第二节点，保留其他设置，以更高版本发布。
+
+- `edge2.pixiviz.xyz` 通过代理 CNAME 接入原有的 `pixiviz-api-rn` 隧道。只有 `/v1/` 和 `/image/` 转发到 `http://pixiviz-rn-gateway:8080`，其余路径返回 404。内部 Caddy 在 `pixiviz-server_default` 网络中接收连接，重建访客地址头。旧 API 保持停止，清理旧容器时保留连接器和该网络。
+- 两台机器分别刷新各自的 Pixiv 账号，SQLite 数据卷、初始授权和加密密钥按节点配套保管。图片容器只通过内部端口检查撤回状态，不挂载数据库或密钥。两个节点的快照、撤回记录和风控计数分别维护。
+- RackNerd 使用 `DECISION_MODE=tiered`，每日总上限和免费上限均为 400，`DECISION_PAID_DAILY_LIMIT=0`。免费池用尽时必检返回 503，非必检结果仅通过本地过滤时禁止写入快照和推荐。两台机器共用 OpenRouter 项目，提供方仍可能提前限流。
 
 ### 本站兜底
 
@@ -56,7 +64,9 @@ Worker 按公开接口的参数白名单重新构造请求，不传用户 Cookie
 ```sh
 (
   set -e
-  npm run smoke -- --api https://edge.pixiviz.xyz --id 153768621
+  for node in edge.pixiviz.xyz edge2.pixiviz.xyz; do
+    npm run smoke -- --api "https://$node" --id 153768621
+  done
   for host in pixiviz.xyz pixiviz.pwp.app; do
     curl --fail --silent --show-error "https://$host/jdc"
     npm run smoke -- --site --api "https://$host" --id 153768621
@@ -80,7 +90,7 @@ Worker 按公开接口的参数白名单重新构造请求，不传用户 Cookie
 | `3a5e8f2` 的默认图片与下载，`a38cbab:public/index.html` 仍有预连接 | `pixiv-image-tc.pwp.link`                            |
 | 更早版本使用过，同版 HTML 仍有预连接                               | `pixiv-image-jp.pwp.link`                            |
 
-香港 Apache 已停用两条旧虚拟主机和对应的证书续期，保留原配置与数据卷。两个旧主机名在本机验证均返回 404。`pixiviz-api-rn` 隧道已移除公开入口，只保留 404 兜底。其他旧源站仅撤销上述公网解析。
+香港 Apache 已停用两条旧虚拟主机和对应的证书续期，保留原配置与数据卷。两个旧主机名在本机验证均返回 404。`pixiviz-api-rn` 隧道已移除旧域名和端口 3000 的映射，现仅承载第二节点。其他旧源站仅撤销上述公网解析。
 
 旧版 PWA 可能直接请求 `/v1/detail` 和缺少 `/image` 前缀的旧图片路径。不要把旧地址指向香港节点。仍在旧页面时关闭相关标签页或已安装的应用，再联网打开原域名以更新 `/service-worker.js`。避免清除浏览器站点数据，以保留旧账号迁移所需的本机记录。
 

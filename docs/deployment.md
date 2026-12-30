@@ -84,8 +84,8 @@ npx wrangler deploy -c "$config"
 ```
 
 - `PIXIVIZ_DOMAINS` 以逗号分隔完整域名，不含协议、路径或通配符。配置后关闭 workers.dev 与版本预览 URL。每次发布都要列出该 Worker 应继续承载的全部域名。
-- 香港 API 独占 [Pixiv 授权池](moderation.md#多账号授权池)的刷新。Worker 保持 `web` 模式，公开请求使用 `edge.pixiviz.xyz`。常规发布无需上传密钥，禁止用旧快照恢复授权或启动第二个刷新进程。
-- 域名切换沿用 D1 目录第 2 版和节点版本 `hk-app-tiered-1`。确认两个入口的 `/jdc` 均只列出[香港节点](node-migration.md#正式入口与节点)，`sites` 和 `settings.migrateFrom` 均为空。不要用空服务列表的一体版模板覆盖现有配置。
+- 香港与 RackNerd 分别维护独立账号的 [Pixiv 授权池](moderation.md#多账号授权池)。Worker 保持 `web` 模式，同源回源固定到 `edge.pixiviz.xyz`。常规发布无需上传密钥，禁止用旧快照恢复授权或为同一账号启动第二个刷新进程。
+- D1 目录第 4 版提供[两个公开节点](node-migration.md#正式入口与节点)。确认两个正式站的 `/jdc` 都在 API、图片和下载列表中包含香港及 RackNerd，`sites` 和 `settings.migrateFrom` 均为空。不要用空服务列表的一体版模板覆盖现有配置。
 - 完成[线上验收](#线上验收)及[节点验收](node-migration.md#测速与验收)，核对首屏、图片下载、离线打开、邮件和账号同步。避免重新绑定[已下线的旧域名](node-migration.md#旧域名下线清单)。
 
 ### 接入 GitHub 与 Workers Builds
