@@ -1,0 +1,6 @@
+services:
+  https:
+    # Let Docker select a free loopback port on the hosted runner.
+    ports: !override
+      - target: 443
+        host_ip: 127.0.0.1

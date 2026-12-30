@@ -47,11 +47,13 @@ jobs:
     timeout-minutes: 10
     env:
       DOMAIN: localhost
+      COMPOSE_FILE: compose.yaml:.github/compose.ci.yaml
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: |
           docker compose -f compose.api.yaml config --quiet
           docker compose -f compose.image.yaml config --quiet
+          docker compose -f compose.yaml config --quiet
           docker compose config --quiet
           docker compose build
           docker compose up -d --wait --wait-timeout 90
@@ -59,7 +61,8 @@ jobs:
           docker compose exec -T image wget -qO- http://127.0.0.1:8080/image/health
           docker compose exec -T image node --input-type=module -e "if ((await fetch('http://api:8081/withdrawn/1')).status !== 204) process.exit(1)"
           docker compose exec -T https cat /data/caddy/pki/authorities/local/root.crt > "$RUNNER_TEMP/localhost.crt"
-          curl --fail --cacert "$RUNNER_TEMP/localhost.crt" https://localhost/v1/ping
-          curl --fail --cacert "$RUNNER_TEMP/localhost.crt" https://localhost/image/health
+          endpoint=$(docker compose port https 443)
+          curl --fail-early --fail --cacert "$RUNNER_TEMP/localhost.crt" --connect-to "localhost:443:$endpoint" \
+            https://localhost/v1/ping https://localhost/image/health
       - if: always()
         run: docker compose down --volumes
