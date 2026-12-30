@@ -1,4 +1,5 @@
 import { Failure, ProviderDenied } from '#core/http.ts';
+import { identifyNodeRequest } from '#core/node-headers.ts';
 import type { ApiEnv } from '#core/pixiv/api.ts';
 import type { Query } from '#core/pixiv/query.ts';
 import type { Site } from '../directory';
@@ -20,8 +21,10 @@ function endpoint(origin: string, q: Query) {
 }
 
 async function load(url: URL, site: string) {
+  const headers = new Headers({ Accept: 'application/json' });
+  identifyNodeRequest(headers, site);
   const response = await fetch(url, {
-    headers: { Origin: site, Accept: 'application/json' },
+    headers,
     credentials: 'omit',
     redirect: 'manual',
     signal: AbortSignal.timeout(8000),

@@ -2,6 +2,7 @@ import type { PreviewCache } from './cache';
 import { verifyMedia } from '../safety/media';
 import { Failure, fetchRead, readOnly, statusFailure, type ReadOptions } from '../http';
 import { validPath } from '../images';
+import { identifyNodeRequest } from '../node-headers';
 
 const forwarded = ['etag', 'last-modified', 'accept-ranges', 'content-range', 'content-length'];
 const limit = 128 * 1024 * 1024;
@@ -16,7 +17,7 @@ export function imageProxy(
     const path = url.pathname.slice('/image'.length);
     if (!validPath(path) || url.search) throw new Failure(400, 'invalid_image');
     const headers = new Headers({ 'Accept-Encoding': 'identity' });
-    if (env.imageNode) headers.set('Origin', url.origin);
+    if (env.imageNode) identifyNodeRequest(headers, url.origin);
     else headers.set('Referer', 'https://www.pixiv.net/');
     const range = request.headers.get('range');
     if (range && !/^bytes=(?:\d{1,14}-\d{0,14}|-\d{1,14})$/.test(range)) {

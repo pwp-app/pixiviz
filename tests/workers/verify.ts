@@ -326,6 +326,7 @@ test('integrated Worker rechecks public node data and forwards only directory-ap
   const headers = {
     authorization: 'Bearer private-marker',
     cookie: 'session=private-marker',
+    'user-agent': 'private-marker',
     'x-pixiviz': 'private-marker',
     referer: origin + '/history?private-marker',
   };
@@ -351,6 +352,8 @@ test('integrated Worker rechecks public node data and forwards only directory-ap
               if (request.method !== 'GET') return new EdgeResponse(null, { status: 405 });
               if (url.origin === edge) {
                 if (request.headers.get('origin') !== origin) return new EdgeResponse(null, { status: 403 });
+                if (!request.headers.get('user-agent')?.startsWith('Pixiviz/'))
+                  return new EdgeResponse('unidentified client', { status: 403 });
                 const cors = { 'access-control-allow-origin': origin };
                 if (url.pathname === '/v1/illust/rank') {
                   if (url.searchParams.get('mode') === 'week')
@@ -401,6 +404,11 @@ test('integrated Worker rechecks public node data and forwards only directory-ap
   const get = (path: string) => runtime.dispatchFetch(origin + path, { headers });
   const targets = () => outbound.splice(0).map((url) => url.origin + url.pathname);
   await publish(1, [edge]);
+
+  const detailPage = await get('/pic/' + safe);
+  assert.equal(detailPage.status, 200);
+  assert.ok((await detailPage.text()).includes('湖上 ' + safe));
+  assert.deepEqual(targets(), [edge + '/v1/illust/detail']);
 
   const live = await get(rank);
   assert.equal(live.status, 200);

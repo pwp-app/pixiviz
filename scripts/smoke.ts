@@ -15,7 +15,7 @@ const { values } = parseArgs({
   options: {
     api: { type: 'string', default: 'http://127.0.0.1:5173' },
     images: { type: 'string' },
-    id: { type: 'string', default: '61919630' },
+    id: { type: 'string' },
     split: { type: 'boolean', default: false },
     site: { type: 'boolean', default: false },
     'require-live-app': { type: 'boolean', default: false },
@@ -32,7 +32,7 @@ function origin(input: string) {
 }
 const api = origin(values.api);
 const images = origin(values.images || values.api);
-const id = values.id;
+const id = values.id ?? '61919630';
 assert.match(id, /^[1-9]\d{0,14}$/);
 assert.ok(
   !values.site || !values.split,
@@ -62,6 +62,44 @@ async function get(endpoint: string, expected = 200) {
   }
   assert.equal(result.headers.get('set-cookie'), null);
   return result;
+}
+async function checkPage(artwork?: string) {
+  const path = artwork ? '/pic/' + artwork : '/';
+  const response = await get(api + path);
+  assert.match(response.headers.get('content-type') || '', /^text\/html\b/i);
+  // A 200 HTML shell can contain a failed SvelteKit fetch. Check those
+  // responses separately so hydration data cannot pass as rendered content.
+  const html = (await response.text()).replace(
+    /<script\b([^>]*)>([\s\S]*?)<\/script>/gi,
+    (_, attrs: string, json: string) => {
+      if (attrs.includes('data-sveltekit-fetched')) {
+        const { status, body } = JSON.parse(json);
+        assert.ok(status >= 200 && status < 300, path + ' SSR fetch returned ' + status);
+        if (attrs.includes('/v1/')) {
+          const payload = JSON.parse(body);
+          assert.ok(!payload?.error, path + ' SSR API returned an error');
+          if (artwork && attrs.includes('/illust/detail')) {
+            assert.equal(payload?.illust?.id, Number(artwork), path + ' SSR fetched the wrong artwork');
+          }
+        }
+      }
+      return '';
+    },
+  );
+  assert.ok(/<article\b/i.test(html), path + ' SSR rendered no artwork');
+  if (artwork) {
+    const canonical = html.match(/<link\b[^>]*\srel=["']canonical["'][^>]*>/i)?.[0];
+    assert.equal(
+      canonical?.match(/\shref=["']([^"']+)["']/i)?.[1],
+      api + path,
+      'Wrong canonical artwork URL',
+    );
+  } else {
+    assert.ok(
+      /<a\b[^>]*\shref=["']\/pic\/[1-9]\d*["']/i.test(html),
+      'Homepage SSR rendered no artwork links',
+    );
+  }
 }
 async function call<R extends Route>(route: R, params: Record<string, string> = {}) {
   const result = await get(api + '/v1/' + route + '?' + new URLSearchParams(params));
@@ -112,6 +150,7 @@ await get(images + '/image/invalid', 400);
 // Check public list access before looking up an individual work. A provider
 // refusal on detail triggers a withdrawal to protect other cached responses.
 await call('illust/rank', { mode: 'day' });
+if (values.site) await checkPage();
 const first = await call('illust/detail', { id });
 const { illust } = first.data;
 assert.equal(illust.id, Number(id));
@@ -121,6 +160,7 @@ assert.equal(
   first.cache === 'off' ? 'off' : 'hit',
   'Unexpected cache state on repeated detail request',
 );
+if (values.site && values.id) await checkPage(id);
 const file = await get(images + '/image' + imagePath(illust.image_urls.large));
 assert.match(file.headers.get('content-type') || '', /^image\/(jpeg|png|webp|avif|gif)/);
 assert.ok((await file.arrayBuffer()).byteLength > 256);
