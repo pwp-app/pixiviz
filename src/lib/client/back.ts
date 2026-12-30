@@ -31,4 +31,6 @@ export class NavigationCache<T> {
   }
 }
 
-export const feeds = new NavigationCache<{ items: Tile[]; current: number; more: boolean }>(6400);
+export const feeds = new NavigationCache<{ items: Tile[]; current: number; more: boolean; top: number }>(
+  6400,
+);

@@ -19,8 +19,7 @@
   import Eye from '@lucide/svelte/icons/eye';
   import Bookmark from '@lucide/svelte/icons/bookmark';
   import Settings from '@lucide/svelte/icons/settings-2';
-  import type { Artwork, Gallery } from '#core/contracts.ts';
-  import type { Result } from '#lib/api.ts';
+  import type { Artwork } from '#core/contracts.ts';
   import { dateString, numberText } from '#lib/links.ts';
   import { pages, filename, download, bundle, asPNG } from '#lib/client/media.ts';
   import { explain } from '#lib/client/errors.ts';
@@ -44,7 +43,7 @@
   let height = $derived(item.meta_pages[index]?.height || item.height);
   let ratio = $derived(width / height);
   let favorite = $derived(app.user.ids.has(item.id));
-  let first = $state.raw<Result<Gallery>>();
+  let canvasHeight = $state(0);
   let modal = $state<'zoom' | 'share' | 'qr' | 'folders'>();
   let zoomed = $derived(!!page.state.zoom || modal === 'zoom');
   let viewport = $state(1200);
@@ -69,7 +68,7 @@
     if (page.state.zoom) history.back();
   }
   function previous() {
-    if (app.previous && history.length > 1) history.back();
+    if (app.historyDepth > 0) history.back();
     else void goto('/');
   }
   function turn(to: number) {
@@ -173,7 +172,15 @@
   onscroll={() => (menu = undefined)}
 />
 <article class="detail" style:--aspect={ratio}>
-  <section class="canvas">
+  <div class="toolbar">
+    <button class="btn" onclick={previous}><Back size={18} />返回</button>
+    <a class="icon" aria-label="发现" title="发现" href="/"><Home size={19} /></a>
+    <a class="icon" aria-label="排行榜" title="排行榜" href="/rank"><Chart size={20} /></a>
+    <button class="icon" title="设置" aria-label="设置" onclick={() => (app.panel = 'settings')}>
+      <Settings size={21} />
+    </button>
+  </div>
+  <section class="canvas" bind:offsetHeight={canvasHeight}>
     <div class="stage" data-art-stage={item.id} style:aspect-ratio={ratio}>
       <button
         class="work"
@@ -219,11 +226,6 @@
           重新加载
         </button>
       {/if}
-      <div class="float">
-        <button class="icon" aria-label="返回" onclick={previous}><Back size={21} /></button>
-        <a class="icon" aria-label="发现" href="/"><Home size={19} /></a>
-        <a class="icon" aria-label="排行榜" href="/rank"><Chart size={20} /></a>
-      </div>
       <button class="expand icon" aria-label="大图模式" onclick={openZoom}>
         <Expand size={18} />
       </button>
@@ -313,24 +315,20 @@
         href={'https://www.pixiv.net/artworks/' + item.id}
         target="_blank"
         rel="noreferrer"
+        referrerpolicy="no-referrer"
       >
         原作 #{item.id}<Link size={14} />
       </a>
     </div>
   </section>
   <aside>
-    <div class="author">
-      <a href={'/artist/' + item.user.id}>
-        <Avatar user={item.user} size={54} eager />
-        <div class="ellipsis">
-          <strong class="ellipsis">{item.user.name}</strong><small class="muted">查看画师主页</small>
-        </div>
-        <Right size={18} />
-      </a>
-      <button class="icon" title="设置" aria-label="设置" onclick={() => (app.panel = 'settings')}>
-        <Settings size={21} />
-      </button>
-    </div>
+    <a class="author" href={'/artist/' + item.user.id}>
+      <Avatar user={item.user} size={54} eager />
+      <div class="ellipsis">
+        <strong class="ellipsis">{item.user.name}</strong><small class="muted">查看画师主页</small>
+      </div>
+      <Right size={18} />
+    </a>
     {#if !mobileDownload || compact}{@render saveActions()}{/if}
     <div class="sub">
       <button class="text" aria-label="复制图片" onclick={copy} disabled={copying}>
@@ -341,9 +339,8 @@
         下载管理{app.downloads.running ? '（' + app.downloads.running + '）' : ''}
       </button>
     </div>
-    {#if compact}<Related id={item.id} {compact} bind:first />{/if}
+    <Related id={item.id} artist={item.user.id} {compact} {canvasHeight} />
   </aside>
-  {#if !compact}<div class="similar"><Related id={item.id} {compact} bind:first /></div>{/if}
 </article>
 {#if menu}
   <div class="quick" style:left={menu.x + 'px'} style:top={menu.y + 'px'}>
@@ -380,14 +377,31 @@
 
 <style>
   .detail {
+    position: relative;
     width: min(calc(100% - 2 * var(--gutter)), 1680px);
     margin-inline: auto;
     display: grid;
     grid-template-columns: minmax(0, min(calc(90svh * var(--aspect)), 1152px)) clamp(337px, 28vw, 430px);
-    gap: clamp(28px, 3.4vw, 58px);
+    grid-template-rows: auto 1fr;
+    column-gap: clamp(28px, 3.4vw, 58px);
     justify-content: center;
     align-items: start;
     padding-bottom: 56px;
+  }
+  .toolbar {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding-top: max(18px, env(safe-area-inset-top));
+  }
+  .toolbar .btn {
+    margin-right: auto;
+  }
+  .toolbar .icon {
+    color: var(--muted);
+  }
+  .canvas {
+    grid-area: 1 / 1 / span 2;
   }
   .canvas,
   aside {
@@ -412,7 +426,6 @@
   .work:active {
     transform: none;
   }
-  .float,
   .expand,
   .pager {
     color: white;
@@ -431,29 +444,22 @@
       box-shadow 0.16s,
       transform 0.16s;
   }
-  .stage:hover :is(.float, .expand, .pager),
-  :is(.float, .pager):has(:focus-visible),
+  .stage:hover :is(.expand, .pager),
+  .pager:has(:focus-visible),
   .expand:focus-visible {
     opacity: 1;
   }
   @media (hover: none) {
-    .float,
     .expand,
     .pager {
       display: none;
     }
   }
-  .float {
-    top: calc(18px + env(safe-area-inset-top));
-    left: 18px;
-  }
-  .float .icon,
   .expand,
   .pager .icon {
     border-radius: 50%;
     corner-shape: round;
   }
-  .float .icon:hover,
   .pager .icon:hover {
     background: #ffffff30;
     color: white;
@@ -511,7 +517,6 @@
   .name,
   .tools,
   .author,
-  .author a,
   .sub,
   .stats,
   .stats span,
@@ -576,19 +581,13 @@
     font-size: 13px;
   }
   aside {
-    padding-top: 30px;
+    padding-top: 22px;
   }
   .author {
-    justify-content: space-between;
-    gap: 12px;
+    gap: 13px;
     margin-bottom: 22px;
   }
-  .author a {
-    flex: 1;
-    min-width: 0;
-    gap: 13px;
-  }
-  .author a > div {
+  .author > div {
     flex: 1;
   }
   .author strong {
@@ -596,7 +595,7 @@
     font-size: 18px;
     margin-bottom: 2px;
   }
-  .author a:hover strong {
+  .author:hover strong {
     color: var(--accent);
   }
   .save {
@@ -654,13 +653,24 @@
       width: min(100%, 750px);
       padding-bottom: 20px;
     }
+    .toolbar {
+      padding: calc(8px + env(safe-area-inset-top)) max(var(--gutter), env(safe-area-inset-right)) 8px
+        max(var(--gutter), env(safe-area-inset-left));
+    }
+    .toolbar .btn,
+    .toolbar .icon {
+      min-height: 44px;
+    }
+    .toolbar .icon {
+      width: 44px;
+    }
     .stage {
-      max-width: max(60%, calc(94svh * var(--aspect)));
+      max-width: max(60%, calc((100svh - 60px - env(safe-area-inset-top)) * var(--aspect)));
       margin: 0 auto;
+      border-radius: 20px;
     }
     .meta,
     aside,
-    .similar,
     nav {
       padding-inline: var(--gutter);
     }
@@ -698,10 +708,6 @@
     }
     .sub {
       padding-bottom: 12px;
-    }
-    .float {
-      left: 12px;
-      top: calc(12px + env(safe-area-inset-top));
     }
     .expand {
       bottom: 12px;

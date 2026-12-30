@@ -12,7 +12,13 @@
     <p>本站展示的作品来自第三方插画平台，版权归原作者或其他权利人所有。作品详情页提供原作链接。</p>
     <p>收藏或下载作品不会授予你转载、改编或商用的权利。请遵守作者的使用要求，分享时优先提供原作链接。</p>
     <p>使用来源平台的内容和服务时，请遵守该平台的规定。</p>
-    <a class="link" href="https://policies.pixiv.net/" target="_blank" rel="noreferrer">
+    <a
+      class="link"
+      href="https://policies.pixiv.net/"
+      target="_blank"
+      rel="noreferrer"
+      referrerpolicy="no-referrer"
+    >
       来源平台使用条款<ArrowUp size={16} aria-hidden="true" /><span class="sr-only">（在新标签页打开）</span>
     </a>
   </section>

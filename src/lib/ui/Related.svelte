@@ -1,131 +1,108 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { Skeleton } from '@any-design/anyui/svelte';
-  import Left from '@lucide/svelte/icons/chevron-left';
-  import Right from '@lucide/svelte/icons/chevron-right';
-  import type { Gallery } from '#core/contracts.ts';
+  import Images from '@lucide/svelte/icons/images';
+  import Refresh from '@lucide/svelte/icons/refresh-cw';
+  import Right from '@lucide/svelte/icons/arrow-right';
+  import type { Gallery as Batch } from '#core/contracts.ts';
   import { type Result, call } from '#lib/api.ts';
   import { context } from '#lib/client/site.svelte.ts';
+  import { nearbyPreviews } from '#lib/client/previews.svelte.ts';
+  import { explain } from '#lib/client/errors.ts';
   import Picture from './Picture.svelte';
+  import Gallery from './Gallery.svelte';
   import Feed from './Feed.svelte';
 
   let {
     id,
+    artist,
     compact,
-    first = $bindable(),
-  }: { id: number; compact: boolean; first?: Result<Gallery> } = $props();
+    canvasHeight,
+  }: { id: number; artist: number; compact: boolean; canvasHeight: number } = $props();
   const app = context();
-  let start = $state(0);
-  let items = $state.raw<Gallery['illusts']>([]);
-  let visibleItems = $derived(items.filter((item) => !app.isBlocked(item.id)));
-  let more = $state(true);
-  let loading = $state(false);
-  let error = $state(false);
-  let current = 0;
-  let local = true;
+  const { visible, revealNearby } = nearbyPreviews(300);
   const controller = new AbortController();
-  const size = 6;
+  let first = $state.raw<Result<Batch>>();
+  let heading = $state<HTMLHeadingElement>();
+  let width = $state(0);
+  const gap = 10;
+  const previewLimit = $derived.by(() => {
+    if (!compact) return;
+    if (!heading || !width || !canvasHeight) return 9;
+    // The heading is positioned relative to the detail, alongside the canvas.
+    const available = canvasHeight - heading.offsetTop - heading.offsetHeight;
+    const stride = (width + gap) / 3;
+    const rows = Math.round((available + gap) / stride);
+    return Math.max(3, Math.min(5, rows)) * 3;
+  });
+
   async function load() {
-    if (loading || !more) return;
-    loading = true;
-    error = false;
+    first = undefined;
     try {
-      const batch = await call(
-        fetch,
-        app.config,
-        'illust/related',
-        { id, page: current + 1, ...(local ? { local: 1 } : {}) },
-        controller.signal,
-      );
-      if (!batch.value) {
-        error = true;
-        first ??= batch;
-        return;
-      }
-      const seen = new Set(items.map((item) => item.id));
-      const fresh = batch.value.illusts.filter(
-        (item) => item.id !== id && !seen.has(item.id) && seen.add(item.id),
-      );
-      items = [...items, ...fresh];
-      if (local) first = { value: { ...batch.value, illusts: fresh }, error: null };
-      local = false;
-      if (!batch.value.local_only) current++;
-      more = batch.value.has_more && current < 100;
+      first = await call(fetch, app.config, 'illust/related', { id, page: 1, local: 1 }, controller.signal);
     } catch {
-      error = !controller.signal.aborted;
-    } finally {
-      loading = false;
+      if (!controller.signal.aborted) first = { value: null, error: 'unavailable' };
     }
-  }
-  async function next() {
-    if (loading) return;
-    // Upstream page one may contain only works already recommended from
-    // the local catalog. Skip one duplicate batch without an unbounded loop.
-    for (let attempt = 0; start + size >= visibleItems.length && more && attempt < 2; attempt++) {
-      await load();
-      if (error || controller.signal.aborted) return;
-    }
-    if (start + size < visibleItems.length) start += size;
   }
   onMount(() => {
-    if (!first?.value) void load();
-    else {
-      items = first.value.illusts;
-      local = false;
-      current = first.value.local_only ? 0 : 1;
-      more = first.value.has_more;
-    }
+    void load();
     return () => controller.abort();
   });
 </script>
 
-<section>
-  <header>
-    <h2>相关作品</h2>
-    {#if compact}
-      <div class="row">
-        <button
-          class="icon"
-          aria-label="上一组相关作品"
-          disabled={!start || loading}
-          onclick={() => (start -= size)}
-        >
-          <Left size={19} />
-        </button>
-        <button
-          class="icon"
-          aria-label="下一组相关作品"
-          disabled={loading || (start + size >= visibleItems.length && !more)}
-          onclick={next}
-        >
-          <Right size={19} />
-        </button>
-      </div>
+{#snippet empty(reason?: string)}
+  <div class="empty">
+    {#if reason && !['filtered', 'not_found'].includes(reason)}
+      <p role="status">{explain(reason, '暂时无法加载相关作品。')}</p>
+      <button class="link" onclick={load}><Refresh size={15} />重新加载相关作品</button>
+    {:else}
+      <p class="row" role="status"><Images size={17} aria-hidden="true" />暂无相关作品</p>
+      <a class="link" href={'/artist/' + artist}>看看画师的其他作品<Right size={15} /></a>
     {/if}
-  </header>
-  {#if !compact && first?.value}
-    <Feed route="illust/related" params={{ id }} initial={first} />
-  {:else}
-    <div class="tiles">
-      {#each visibleItems.slice(start, start + size) as work (work.id)}
-        <a data-art-id={work.id} aria-label={work.title} href={'/pic/' + work.id} title={work.title}>
-          <Picture
-            src={work.image_urls.medium}
-            fallback={work.image_urls.large}
-            blurhash={work.image_urls.blurhash}
-            alt={work.title}
-          />
-        </a>
-      {:else}
-        {#if loading}
-          {#each Array(size) as _, i (i)}
-            <Skeleton shape="block" style="width:100%;height:auto;aspect-ratio:1" />
-          {/each}
-        {/if}
+  </div>
+{/snippet}
+
+<section class="similar" aria-label="相关作品" style:--tile-gap={gap + 'px'}>
+  <h2 bind:this={heading} bind:clientWidth={width}>相关作品</h2>
+  {#if !first}
+    <div class="tiles" role="status" aria-label="正在加载相关作品">
+      {#each Array(previewLimit ?? 9) as _, i (i)}
+        <Skeleton shape="block" style="width:100%;height:auto;aspect-ratio:1" />
       {/each}
     </div>
-    {#if error}<button class="link" onclick={load}>重新获取相关作品</button>
-    {:else if !loading && !visibleItems.length}<small class="muted">暂无相关作品</small>{/if}
+  {:else if !first.value}
+    {@render empty(first.error)}
+  {:else}
+    <Feed route="illust/related" params={{ id }} initial={first} {previewLimit}>
+      {#snippet children(works, more)}
+        {#if !works.length}
+          {#if !more}{@render empty()}{/if}
+        {:else if compact}
+          <div class="tiles">
+            {#each works as work, i (work.id)}
+              <a
+                data-art-id={work.id}
+                data-preview={work.id}
+                aria-label={work.title}
+                href={'/pic/' + work.id}
+                title={work.title}
+                {@attach revealNearby}
+              >
+                <Picture
+                  src={work.image_urls.medium}
+                  fallback={work.image_urls.large}
+                  defer={i >= 6 && !visible[work.id]}
+                  blurhash={work.image_urls.blurhash}
+                  alt={work.title}
+                />
+              </a>
+            {/each}
+          </div>
+        {:else}
+          <Gallery items={works} />
+        {/if}
+      {/snippet}
+    </Feed>
   {/if}
 </section>
 
@@ -133,40 +110,38 @@
   section {
     margin-top: 20px;
   }
-  header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    margin-bottom: 12px;
-  }
   h2 {
     font-size: 19px;
-  }
-  .row {
-    gap: 0;
-  }
-  .icon {
-    width: 32px;
-    height: 32px;
-  }
-  .icon :global(svg) {
-    filter: drop-shadow(var(--icon-shadow));
+    padding-bottom: 14px;
   }
   .tiles {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 10px;
+    gap: var(--tile-gap);
   }
-  a {
+  .tiles a {
     display: block;
     aspect-ratio: 1;
+    background: var(--soft);
     border-radius: var(--a-radius-sm);
     overflow: hidden;
     box-shadow: var(--card-shadow);
   }
-  a:hover {
+  .tiles a:hover {
     box-shadow: var(--cover-shadow);
     transform: translateY(-2px);
+  }
+  .empty {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    color: var(--muted);
+    font-size: 14px;
+  }
+  .empty .link {
+    min-height: 40px;
   }
   @media (max-width: 900px) {
     section {

@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { cubicOut } from 'svelte/easing';
+  import { prefersReducedMotion, Tween } from 'svelte/motion';
   import Left from '@lucide/svelte/icons/chevron-left';
   import Right from '@lucide/svelte/icons/chevron-right';
   import Close from '@lucide/svelte/icons/x';
@@ -35,12 +37,12 @@
   } = $props();
   let dialog: HTMLDialogElement;
   let host: HTMLElement | null;
-  let scale = $state(1);
-  let x = $state(0);
-  let y = $state(0);
+  const fit = { scale: 1, x: 0, y: 0 };
+  const view = new Tween(fit, { easing: cubicOut });
+  const scale = $derived(view.target.scale);
   let active = $state(false);
   let coarse = $state(false);
-  let pointer: { x: number; y: number; left: number; top: number; id: number } | undefined;
+  let pointer: { x: number; y: number; id: number } | undefined;
   let idle: ReturnType<typeof setTimeout> | undefined;
   let moved = false;
   let closing = false;
@@ -49,8 +51,8 @@
     closing = true;
     close();
   }
-  function reveal(event: PointerEvent) {
-    if (event.pointerType === 'touch') return;
+  function reveal(event?: PointerEvent) {
+    if (event?.pointerType === 'touch') return;
     active = true;
     clearTimeout(idle);
     idle = setTimeout(() => {
@@ -61,16 +63,39 @@
     clearTimeout(idle);
     active = false;
   }
-  function zoom(value: number) {
-    scale = Math.max(1, Math.min(6, value));
-    if (value <= 1) x = y = 0;
+  function bounded(scale: number, x: number, y: number) {
+    const { clientWidth: width, clientHeight: height } = dialog;
+    const mx = Math.max(0, (Math.min(width, height * ratio) * scale - width) / 2);
+    const my = Math.max(0, (Math.min(height, width / ratio) * scale - height) / 2);
+    return { scale, x: Math.max(-mx, Math.min(mx, x)), y: Math.max(-my, Math.min(my, y)) };
   }
-  $effect(() => {
-    if (index >= 0) zoom(1);
+  function zoom(value: number, focus?: MouseEvent) {
+    const next = Math.max(1, Math.min(6, value));
+    if (next === scale) return;
+    // Accumulate wheel input against the target, keeping the point under the cursor in place.
+    const factor = next / scale;
+    const cx = focus ? focus.clientX - dialog.clientWidth / 2 : 0;
+    const cy = focus ? focus.clientY - dialog.clientHeight / 2 : 0;
+    const x = cx + (view.target.x - cx) * factor;
+    const y = cy + (view.target.y - cy) * factor;
+    void view.set(bounded(next, x, y), {
+      duration: prefersReducedMotion.current ? 0 : focus?.type === 'wheel' ? 120 : 200,
+    });
+  }
+  function wheel(event: WheelEvent) {
+    if (event.ctrlKey || !event.deltaY) return;
+    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? dialog.clientHeight : 1;
+    const pixels = Math.max(-120, Math.min(120, event.deltaY * unit));
+    zoom(scale * Math.exp(-pixels * 0.002), event);
+    reveal();
+  }
+  $effect.pre(() => {
+    if (index >= 0) void view.set(fit, { duration: 0 });
+    pointer = undefined;
   });
   function down(event: PointerEvent) {
     if (!event.isPrimary || event.button !== 0) return;
-    pointer = { x: event.clientX, y: event.clientY, left: x, top: y, id: event.pointerId };
+    pointer = { x: event.clientX, y: event.clientY, id: event.pointerId };
     (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
     moved = false;
   }
@@ -79,11 +104,12 @@
     const dx = event.clientX - pointer.x;
     const dy = event.clientY - pointer.y;
     moved ||= Math.abs(dx) + Math.abs(dy) > 6;
-    if (scale === 1) return;
-    const mx = (window.innerWidth * (scale - 1)) / 2;
-    const my = (window.innerHeight * (scale - 1)) / 2;
-    x = Math.max(-mx, Math.min(mx, pointer.left + dx));
-    y = Math.max(-my, Math.min(my, pointer.top + dy));
+    if (!moved || scale === 1) return;
+    // Zoom can advance between pointerdown and the first drag. Pick up the rendered position.
+    const current = view.current;
+    void view.set(bounded(current.scale, current.x + dx, current.y + dy), { duration: 0 });
+    pointer.x = event.clientX;
+    pointer.y = event.clientY;
   }
   function up(event: PointerEvent) {
     if (!pointer || event.pointerId !== pointer.id) return;
@@ -114,6 +140,7 @@
     dialog.showModal();
     return () => {
       clearTimeout(idle);
+      void view.set(fit, { duration: 0 });
       if (host && document.fullscreenElement === host) void document.exitFullscreen().catch(() => {});
       dialog.close();
     };
@@ -139,18 +166,18 @@
     onpointermove={move}
     onpointerup={up}
     onpointercancel={() => (pointer = undefined)}
-    onclick={() => {
+    onclick={(event) => {
       if (!moved) {
         if (coarse && scale === 1) dismiss();
-        else zoom(scale > 1 ? 1 : 2);
+        else zoom(scale > 1 ? 1 : 2, event.detail ? event : undefined);
       }
       moved = false;
     }}
-    onwheel={(e) => {
-      if (!e.ctrlKey) zoom(scale + (e.deltaY < 0 ? 0.25 : -0.25));
-    }}
+    onwheel={wheel}
   >
-    <span style:--view-transform={'translate(' + x + 'px, ' + y + 'px) scale(' + scale + ')'}>
+    <span
+      style:--view-transform={`translate(${view.current.x}px, ${view.current.y}px) scale(${view.current.scale})`}
+    >
       {#if frame}<img src={frame} alt={title} style="width:100%;height:100%;object-fit:contain" />{:else}
         {#key index}
           <Picture
@@ -185,7 +212,9 @@
     <button class="icon" aria-label="缩小" disabled={scale === 1} onclick={() => zoom(scale - 0.5)}>
       <Minus size={20} />
     </button>
-    <button class="percent" onclick={() => zoom(1)} aria-label="还原比例">{Math.round(scale * 100)}%</button>
+    <button class="percent" onclick={() => zoom(1)} aria-label="还原比例">
+      {Math.round(view.current.scale * 100)}%
+    </button>
     <button class="icon" aria-label="放大" disabled={scale >= 6} onclick={() => zoom(scale + 0.5)}>
       <Plus size={20} />
     </button>
@@ -299,6 +328,7 @@
   .percent {
     font-size: 14px;
     width: 48px;
+    font-variant-numeric: tabular-nums;
   }
   .close {
     top: calc(18px + env(safe-area-inset-top));

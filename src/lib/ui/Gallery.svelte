@@ -6,6 +6,7 @@
   import type { Tile } from '#lib/library.ts';
   import { proxyPaths } from '#core/images.ts';
   import { context } from '#lib/client/site.svelte.ts';
+  import { nearbyPreviews } from '#lib/client/previews.svelte.ts';
   import { createPlacements, ratio } from '#lib/masonry.ts';
   import Picture from './Picture.svelte';
   import Avatar from './Avatar.svelte';
@@ -33,28 +34,7 @@
     folder ? new Set(app.user.library.folders[folder]?.map((entry) => entry.id)) : app.user.ids,
   );
 
-  // Native lazy loading may fetch several screens of thumbnails and avatars.
-  // Observe both together, and keep revealed cards ready when scrolling back.
-  const visible = $state<Record<number, boolean>>({});
-  let observer: IntersectionObserver | undefined;
-  function revealNearby(card: HTMLElement) {
-    if (!window.IntersectionObserver) {
-      visible[Number(card.dataset.preview)] = true;
-      return;
-    }
-    const shared = (observer ??= new IntersectionObserver(
-      (entries, current) => {
-        for (const { target, isIntersecting } of entries) {
-          if (!isIntersecting) continue;
-          visible[Number((target as HTMLElement).dataset.preview)] = true;
-          current.unobserve(target);
-        }
-      },
-      { rootMargin: '600px 0px' },
-    ));
-    shared.observe(card);
-    return () => shared.unobserve(card);
-  }
+  const { visible, revealNearby } = nearbyPreviews();
 
   function label(item: Tile) {
     const text = ['查看作品 ' + item.title];

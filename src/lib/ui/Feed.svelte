@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { onDestroy, untrack } from 'svelte';
+  import { onDestroy, tick, untrack, type Snippet } from 'svelte';
   import { Skeleton } from '@any-design/anyui/svelte';
-  import { invalidateAll } from '$app/navigation';
+  import { invalidateAll, snapshot } from '$app/navigation';
   import type { Gallery as Batch } from '#core/contracts.ts';
   import { call, type Params, type Result } from '#lib/api.ts';
   import type { Tile } from '#lib/library.ts';
@@ -18,6 +18,8 @@
     ranked = false,
     priority = false,
     empty = '没有找到作品',
+    previewLimit,
+    children,
   }: {
     initial: Result<Batch>;
     route: 'illust/rank' | 'illust/search' | 'illust/related' | 'user/illusts';
@@ -25,11 +27,14 @@
     ranked?: boolean;
     priority?: boolean;
     empty?: string;
+    previewLimit?: number;
+    children?: Snippet<[Tile[], boolean]>;
   } = $props();
 
   const app = context();
   const controller = new AbortController();
   const seed = untrack(() => initial.value);
+  const related = untrack(() => route === 'illust/related');
   let items = $state.raw<Tile[]>(seed?.illusts || []);
   let more = $state(seed?.has_more || false);
   let current = $state(seed?.local_only ? 0 : 1);
@@ -39,10 +44,25 @@
   let knownIds: Set<number> | undefined;
   let target = $state<HTMLDivElement>();
   let auto = $state(true);
+  const displayed = $derived.by(() => {
+    if (!related) return items;
+    const works = items.filter((item) => item.id !== Number(params.id) && !app.isBlocked(item.id));
+    return previewLimit ? works.slice(0, previewLimit) : works;
+  });
+  // A sidebar preview can supplement the local catalog from upstream pages 1
+  // and 2, even when the first page duplicates the catalog. Keep the full feed
+  // and its cursor intact for switches to the mobile layout.
+  const canLoad = $derived(
+    more && (!previewLimit || (displayed.length < previewLimit && current < 2 && app.online)),
+  );
   onDestroy(() => controller.abort());
 
+  // Related works mount after their first client request, when the router may
+  // already have clamped the restored scroll position to the loading skeleton.
+  if (related) snapshot({ id: 'related-feed', capture, restore });
+
   export function capture() {
-    if (current < 2) return;
+    if (current < 2 && (!related || !window.scrollY)) return;
     const tiles = items.map(({ id, title, user, width, height, image_urls, type, page_count, rank }) => ({
       id,
       title,
@@ -54,19 +74,25 @@
       page_count,
       rank,
     }));
-    return feeds.save({ items: tiles, current, more }, tiles.length);
+    return feeds.save({ items: tiles, current, more, top: window.scrollY }, tiles.length);
   }
   export function restore(key: unknown) {
     const value = feeds.take(key);
     if (!value || !seed || seed.illusts.some((item, i) => item.id !== value.items[i]?.id)) return;
+    if (related && !seed.has_more && seed.illusts.length !== value.items.length) return;
     items = value.items;
     knownIds = undefined;
     current = value.current;
     more = value.more;
+    if (related && value.top > window.scrollY) {
+      void tick().then(() => {
+        if (!controller.signal.aborted) window.scrollTo(0, value.top);
+      });
+    }
   }
 
   async function next() {
-    if (!more || loading || controller.signal.aborted) return;
+    if (!canLoad || loading || controller.signal.aborted) return;
     loading = true;
     failure = '';
     try {
@@ -78,6 +104,7 @@
         return;
       }
       const occupied = (knownIds ??= new Set(items.map(({ id }) => id)));
+      if (related) occupied.add(Number(params.id));
       const fresh = result.value.illusts.filter(({ id }) => !occupied.has(id) && occupied.add(id));
       if (fresh.length) items = [...items, ...fresh];
       current++;
@@ -91,8 +118,12 @@
     }
   }
   $effect(() => {
-    if (!target || !auto || !more || loading || failure || !app.online || !window.IntersectionObserver)
+    if (!canLoad || !auto || loading || failure || !app.online) return;
+    if (previewLimit) {
+      void next();
       return;
+    }
+    if (!target || !window.IntersectionObserver) return;
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) void next();
@@ -107,25 +138,29 @@
 {#if initial.error}
   <Empty reason={initial.error} retry={() => invalidateAll()} />
 {:else}
-  {#if items.length}
+  {#if children}
+    {@render children(displayed, canLoad)}
+  {:else if items.length}
     <Gallery {items} {ranked} {priority} />
   {:else if !more}
     <Empty title={empty} message={route === 'illust/search' ? '试试其他关键词或匹配方式。' : undefined} />
   {/if}
-  <div class="tail" bind:this={target} aria-live="polite">
-    {#if more}
-      {#if failure}<span>{failure}</span>{/if}
-      {#if loading}
-        <div class="placeholders" aria-label="正在加载">
-          {#each Array(5) as _, i (i)}<Skeleton shape="block" style="height:110px; width:100%;" />{/each}
-        </div>
-      {:else}
-        <button class="btn" onclick={next}>{failure ? '重新加载' : '加载更多'}</button>
+  {#if canLoad || !children}
+    <div class="tail" bind:this={target} aria-live="polite">
+      {#if canLoad}
+        {#if failure}<span>{failure}</span>{/if}
+        {#if loading}
+          <div class="placeholders" aria-label="正在加载">
+            {#each Array(5) as _, i (i)}<Skeleton shape="block" style="height:110px; width:100%;" />{/each}
+          </div>
+        {:else if !previewLimit || failure}
+          <button class="btn" onclick={next}>{failure ? '重新加载' : '加载更多'}</button>
+        {/if}
+      {:else if items.length}
+        <span>已显示全部作品</span>
       {/if}
-    {:else if items.length}
-      <span>已显示全部作品</span>
-    {/if}
-  </div>
+    </div>
+  {/if}
 {/if}
 
 <style>

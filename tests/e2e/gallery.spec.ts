@@ -112,7 +112,7 @@ async function search(page: Page, word: string, author = false) {
   await field.press('Enter');
 }
 
-test('dynamic cover, floating navigation, masonry pagination and return from the top-aligned detail', async ({
+test('dynamic cover, masonry pagination and a visible back button outside the artwork', async ({
   page,
   isMobile,
 }) => {
@@ -151,25 +151,43 @@ test('dynamic cover, floating navigation, masonry pagination and return from the
   expect(pages).toContain('illust/rank-2');
   await page.getByRole('link', { name: /^查看作品 湖上 145，/ }).click();
   await expect(page.locator('h1')).toHaveText('湖上 145');
-  await expect.poll(async () => Math.abs((await page.locator('.stage').boundingBox())!.y)).toBeLessThan(1);
+  const back = page.getByRole('button', { name: '返回', exact: true });
+  await expect(back).toHaveText('返回');
+  await expect(back).toBeInViewport({ ratio: 1 });
+  const toolbar = (await page.locator('.detail .toolbar').boundingBox())!;
+  const stage = (await page.locator('.stage').boundingBox())!;
   if (isMobile) {
-    await expect(page.locator('.stage .float')).toBeHidden();
+    expect(toolbar.y + toolbar.height).toBeLessThanOrEqual(stage.y);
+    expect((await back.boundingBox())!.height).toBeGreaterThanOrEqual(44);
     await expect(page.locator('.stage .expand')).toBeHidden();
-    await page.goBack();
+    await back.tap();
   } else {
+    expect(Math.abs(stage.y)).toBeLessThan(1);
+    expect(toolbar.x).toBeGreaterThanOrEqual(stage.x + stage.width);
     await page.mouse.move(2, 400);
-    await expect(page.locator('.stage .float')).toHaveCSS('opacity', '0');
     await expect(page.locator('.stage .expand')).toHaveCSS('opacity', '0');
+    await expect(back).toHaveCSS('opacity', '1');
     await page.locator('.stage').hover();
-    await expect(page.locator('.stage .float')).toHaveCSS('opacity', '1');
     await expect(page.locator('.stage .expand')).toHaveCSS('opacity', '1');
-    await page.getByRole('button', { name: '返回', exact: true }).click();
+    await back.click();
   }
   await expect(page.locator('article')).toHaveCount(60);
   expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(200);
   await backToTop(page, 'restored');
   await expect(page.locator('article')).toHaveCount(60);
   expect(errors).toEqual([]);
+});
+
+test('back stops at discovery after returning to a directly opened work', async ({ page }) => {
+  await galleryPage(page);
+  await page.goto('/pic/41000');
+  const back = page.getByRole('button', { name: '返回', exact: true });
+  await page.locator('a[href="/pic/41300"]').first().click();
+  await expect(page).toHaveURL('/pic/41300');
+  await back.click();
+  await expect(page).toHaveURL('/pic/41000');
+  await back.click();
+  await expect(page).toHaveURL('/');
 });
 
 test('blocked searches and autocomplete stay local and do not echo rejected terms', async ({ page }) => {
@@ -293,6 +311,61 @@ test('search, artwork pages, original viewer, folder, QR code and multipart ZIP'
   expect(errors).toEqual([]);
 });
 
+test('viewer eases small wheel deltas around the pointer and resets on page change', async ({
+  page,
+  isMobile,
+}) => {
+  await page.clock.install();
+  const { errors } = await galleryPage(page);
+  await search(page, '71');
+  await page.getByRole('button', { name: '放大查看作品' }).click();
+  const surface = page.locator('dialog .surface');
+  const transform = () =>
+    surface.locator('img').evaluate((img) => {
+      const { a, e, f } = new DOMMatrixReadOnly(getComputedStyle(img).transform);
+      return { scale: a, x: e, y: f };
+    });
+  await expect(surface.locator('img.loaded')).toBeVisible();
+  // The suite starts with reduced motion, so keyboard zoom should be instantaneous.
+  await page.keyboard.press('=');
+  expect((await transform()).scale).toBe(1.5);
+  await page.keyboard.press('0');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 1000));
+  const { width, height } = (await surface.boundingBox())!;
+  const wheel = { deltaY: -10, clientX: width / 2 + 40, clientY: height / 2 + 40 };
+  await surface.dispatchEvent('wheel', wheel);
+  await surface.dispatchEvent('wheel', wheel);
+  await page.clock.runFor(48);
+  const midway = await transform();
+  await page.clock.runFor(200);
+  const end = await transform();
+  expect(midway.scale).toBeGreaterThan(1);
+  expect(midway.scale).toBeLessThan(end.scale);
+  expect(end.scale).toBeLessThan(1.1);
+  expect(isMobile ? end.x : end.y).toBeCloseTo(40 * (1 - end.scale), 1);
+  // Begin a drag while zoom is still interpolating. Only the pointer delta should be added.
+  await page.mouse.move(width / 2, height / 2);
+  await surface.dispatchEvent('wheel', { ...wheel, deltaY: -120 });
+  await page.clock.runFor(32);
+  await page.mouse.down();
+  await page.clock.runFor(48);
+  const before = await transform();
+  await page.mouse.move(width / 2 + 20, height / 2 + 20);
+  await page.mouse.up();
+  await page.clock.runFor(200);
+  const dragged = await transform();
+  expect(dragged.scale).toBeCloseTo(before.scale);
+  expect(isMobile ? dragged.x - before.x : dragged.y - before.y).toBeCloseTo(20, 1);
+  await page.keyboard.press('=');
+  await page.clock.runFor(48);
+  expect((await transform()).scale).toBeGreaterThan(dragged.scale);
+  await page.keyboard.press('ArrowRight');
+  await page.clock.runFor(300);
+  expect(await transform()).toEqual({ scale: 1, x: 0, y: 0 });
+  expect(errors).toEqual([]);
+});
+
 test('artist search to profile and ranking filters', async ({ page }) => {
   const { errors } = await galleryPage(page);
   await search(page, '海', true);
@@ -387,7 +460,7 @@ test('a mobile download link selects the right page and places the action before
   expect(errors).toEqual([]);
 });
 
-test('catalog recommendations continue at upstream page one and skip a duplicate batch', async ({
+test('related works fill the sidebar, continue from upstream page one and skip duplicates', async ({
   page,
   isMobile,
 }) => {
@@ -399,23 +472,143 @@ test('catalog recommendations continue at upstream page one and skip a duplicate
     const local = params.has('local');
     requests.push(local ? 'local' : String(page));
     await route.fulfill({
-      json: { illusts: gallery(page === 1 ? 201 : 401, 12), has_more: page === 1, local_only: local },
+      json: {
+        illusts: [art(82), ...(page === 1 ? gallery(201, 6) : gallery(401, 18))],
+        has_more: page === 1,
+        local_only: local,
+      },
     });
   });
   await search(page, '82');
-  await expect(page.getByRole('heading', { name: '相关作品' })).toBeVisible();
+  const related = page.getByRole('region', { name: '相关作品' });
+  await expect(related.getByRole('heading', { name: '相关作品' })).toBeVisible();
+  await expect(related.getByRole('button', { name: /组相关作品/ })).toHaveCount(0);
   if (isMobile) {
-    await expect(page.locator('.similar article')).toHaveCount(12);
-    for (let i = 0; i < 2; i++)
-      await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
-    await expect(page.locator('.similar article')).toHaveCount(24);
+    await expect(related.locator('article')).toHaveCount(6);
+    await related.locator('article').last().scrollIntoViewIfNeeded();
+    await expect(related.locator('article')).toHaveCount(24);
+    await page.setViewportSize({ width: 1200, height: 840 });
   } else {
-    const next = page.getByRole('button', { name: '下一组相关作品' });
-    await next.click();
-    await next.click();
-    await expect(page.getByRole('link', { name: '湖上 401', exact: true })).toBeVisible();
+    await expect(related.getByRole('link', { name: '湖上 401', exact: true })).toBeVisible();
+    expect(await page.evaluate(() => scrollY)).toBe(0);
   }
+  await expect(related.locator('.tiles a[href="/pic/401"]')).toBeVisible();
+  expect([9, 12, 15]).toContain(await related.locator('.tiles a').count());
+  await expect(related.locator('a[href="/pic/82"]')).toHaveCount(0);
+  await page.setViewportSize({ width: 390, height: 840 });
+  await expect(related.locator('article')).toHaveCount(24);
   expect(requests).toEqual(['local', '1', '2']);
+  expect(errors).toEqual([]);
+});
+
+test('desktop related works fit the artwork and stop even when the API offers more', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  const { errors } = await galleryPage(page);
+  const pages: number[] = [];
+  await page.route('**/v1/illust/related?**', async (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    pages.push(Number(params.get('page')));
+    return route.fulfill({ json: { illusts: gallery(501, 36), has_more: true } });
+  });
+  await search(page, '82');
+  const related = page.getByRole('region', { name: '相关作品' });
+  const cards = related.locator('.tiles a');
+  await expect(cards).toHaveCount(15);
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await expect(cards.last()).toBeInViewport();
+  await expect(related.getByRole('button', { name: '加载更多' })).toHaveCount(0);
+  await page.setViewportSize({ width: 1440, height: 460 });
+  await expect(cards).toHaveCount(9);
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await expect(cards).toHaveCount(15);
+  expect(pages).toEqual([1]);
+  expect(errors).toEqual([]);
+});
+
+test('a sparse desktop sidebar retries in place and stops after two upstream pages', async ({ page }) => {
+  await page.setViewportSize({ width: 1200, height: 840 });
+  const { errors } = await galleryPage(page);
+  const pages: number[] = [];
+  await page.route('**/v1/illust/related?**', async (route) => {
+    const number = Number(new URL(route.request().url()).searchParams.get('page'));
+    pages.push(number);
+    if (pages.length === 2) return route.fulfill({ status: 503, json: { error: 'unavailable' } });
+    return route.fulfill({ json: { illusts: gallery(500 + number, 1), has_more: true } });
+  });
+  await search(page, '82');
+  const related = page.getByRole('region', { name: '相关作品' });
+  const retry = related.getByRole('button', { name: '重新加载' });
+  await expect(retry).toBeVisible();
+  await expect(related.locator('.tiles a')).toHaveCount(1);
+  await retry.click();
+  await expect(related.locator('.tiles a')).toHaveCount(2);
+  await expect(related.getByRole('button')).toHaveCount(0);
+  expect(pages).toEqual([1, 2, 2]);
+  expect(errors).toEqual([]);
+});
+
+test('mobile related works load near the end and keep existing cards if the next batch fails', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const { errors } = await galleryPage(page);
+  const pages: number[] = [];
+  await page.route('**/v1/illust/related?**', async (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get('id') !== '82') return route.fallback();
+    const number = Number(params.get('page'));
+    pages.push(number);
+    if (pages.length === 2) return route.fulfill({ status: 503, json: { error: 'unavailable' } });
+    return route.fulfill({
+      json: { illusts: number === 1 ? gallery(501, 36) : gallery(536, 4), has_more: number === 1 },
+    });
+  });
+  await search(page, '82');
+  const related = page.getByRole('region', { name: '相关作品' });
+  const cards = related.locator('[data-art-id]');
+  await expect(cards).toHaveCount(36);
+  expect(pages).toEqual([1]);
+  await expect(cards.last().locator('img')).toHaveCount(0);
+  await cards.last().scrollIntoViewIfNeeded();
+  await expect(related.locator('[data-art-id="536"] img.loaded')).toBeVisible();
+  const retry = related.getByRole('button', { name: '重新加载' });
+  await expect(retry).toBeVisible();
+  await expect(cards).toHaveCount(36);
+  await retry.click();
+  await expect(cards).toHaveCount(39);
+  const link = related.locator('a[href="/pic/539"]').first();
+  await link.scrollIntoViewIfNeeded();
+  const top = await page.evaluate(() => scrollY);
+  await link.click();
+  await expect(page).toHaveURL('/pic/539');
+  await page.getByRole('button', { name: '返回', exact: true }).click();
+  await expect(page).toHaveURL('/pic/82');
+  await expect(cards).toHaveCount(39);
+  await expect(link).toBeInViewport();
+  await expect.poll(() => page.evaluate(() => scrollY)).toBeCloseTo(top, 0);
+  expect(pages).toEqual([1, 2, 2]);
+  expect(errors).toEqual([]);
+});
+
+test('a failed related request can retry and a genuinely empty list leads to the artist', async ({
+  page,
+}) => {
+  const { errors } = await galleryPage(page);
+  let calls = 0;
+  await page.route('**/v1/illust/related?**', async (route) => {
+    if (!calls++) return route.fulfill({ status: 503, json: { error: 'unavailable' } });
+    return route.fulfill({ json: { illusts: [art(93)], has_more: false } });
+  });
+  await search(page, '93');
+  const related = page.getByRole('region', { name: '相关作品' });
+  await expect(related.getByText('暂时无法连接内容服务，请稍后再试。')).toBeVisible();
+  await related.getByRole('button', { name: '重新加载相关作品' }).click();
+  await expect(related.getByText('暂无相关作品')).toBeVisible();
+  await expect(related.locator('.empty')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  await expect(related.locator('[data-art-id]')).toHaveCount(0);
+  await related.getByRole('link', { name: '看看画师的其他作品' }).click();
+  await expect(page).toHaveURL('/artist/10093');
+  expect(calls).toBe(2);
   expect(errors).toEqual([]);
 });
 
@@ -502,7 +695,7 @@ test('back to top follows search, artist, ranking and related results without lo
   await expect(page.locator('h1')).toHaveText('湖上 101');
   await expect(page.getByRole('heading', { name: '相关作品' })).toBeVisible();
   await backToTop(page);
-  await expect.poll(async () => Math.abs((await page.locator('.stage').boundingBox())!.y)).toBeLessThan(1);
+  await expect(page.getByRole('button', { name: '返回', exact: true })).toBeInViewport({ ratio: 1 });
   expect(errors).toEqual([]);
 });
 

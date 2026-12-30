@@ -35,7 +35,7 @@ export class AppState {
   noticeIssue = $state(false);
   #abort?: AbortController;
   panel = $state<Panel>(null);
-  previous = false;
+  historyDepth = 0;
   toast = $state('');
   config = $state.raw<Site>(publicDirectory({}, 0));
   settings = $derived(this.config.settings);

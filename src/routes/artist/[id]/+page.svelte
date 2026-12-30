@@ -74,7 +74,13 @@
             >
               X<Link size={15} />
             </a>{/if}
-          <a class="btn" href={'https://www.pixiv.net/users/' + user.id} target="_blank" rel="noreferrer">
+          <a
+            class="btn"
+            href={'https://www.pixiv.net/users/' + user.id}
+            target="_blank"
+            rel="noreferrer"
+            referrerpolicy="no-referrer"
+          >
             原站主页<Link size={16} />
           </a>
         </div>

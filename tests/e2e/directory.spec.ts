@@ -97,6 +97,30 @@ test('D1 publishes a projected directory and protects private routes', async ({ 
   expect(link.headers().location).toBe('/pic/12345');
 });
 
+test('outbound Pixiv links open without sending a Referer', async ({ page, context }) => {
+  await page.route('**/image/**', (route) => route.fulfill({ path: 'static/favicon.png' }));
+  await context.route('https://*.pixiv.net/**', (route) =>
+    route.fulfill({ contentType: 'text/html', body: 'ok' }),
+  );
+  for (const [path, url] of [
+    ['/pic/41000', 'https://www.pixiv.net/artworks/41000'],
+    ['/artist/51000', 'https://www.pixiv.net/users/51000'],
+    ['/tos', 'https://policies.pixiv.net/'],
+  ]) {
+    await page.goto(path);
+    const link = page.locator(`a[href="${url}"]`);
+    await expect(link).toHaveAttribute('rel', /\bnoreferrer\b/);
+    await expect(link).toHaveAttribute('referrerpolicy', 'no-referrer');
+    const [request, tab] = await Promise.all([
+      context.waitForEvent('request', (request) => request.url() === url),
+      context.waitForEvent('page'),
+      link.click(),
+    ]);
+    expect(await request.headerValue('referer')).toBeNull();
+    await tab.close();
+  }
+});
+
 test('footer and settings link to local privacy and terms pages', async ({ page }) => {
   await page.goto('/history');
   const footer = page.getByRole('contentinfo');

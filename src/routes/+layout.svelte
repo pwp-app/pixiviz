@@ -37,9 +37,14 @@
     ),
   );
   onNavigate((navigation) => startPageTransition(navigation, !!app.settings.maintenance));
-  afterNavigate(({ from, shallow }) => {
-    if (!shallow) app.panel = null;
-    if (from && !shallow) app.previous = true;
+  afterNavigate((nav) => {
+    if (nav.shallow) return;
+    app.panel = null;
+    // history.length also counts forward entries and pages visited before opening the site.
+    if (nav.from) {
+      const delta = nav.type === 'popstate' ? nav.delta : 1;
+      app.historyDepth = Math.max(0, app.historyDepth + delta);
+    }
   });
   onMount(() => {
     const cleanup = app.mount();
