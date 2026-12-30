@@ -2,22 +2,20 @@
 
 ## 可用性和授权
 
-默认 `PIXIV_MODE=auto`。没有 Pixiv 授权时，通过公开排行、详情和检索接口提供访客浏览。上游对未登录的画师名搜索有限制，站点可按 ID 打开画师，名称前缀仅匹配当前推荐库中已收录的创作者。`web` 固定使用公开接口。`app` 仅使用服务端获得授权的 App 接口，联想词使用 [App 的标签联想接口](https://github.com/upbit/pixivpy/issues/81)，原始标签和翻译均经审核。
+默认 `PIXIV_MODE=auto`。没有 上游授权时，通过公开排行、详情和检索接口提供访客浏览。上游对未登录的画师名搜索有限制，站点可按 ID 打开画师，名称前缀仅匹配当前推荐库中已收录的创作者。`web` 固定使用公开接口。`app` 仅使用服务端获得授权的 App 接口，联想词使用 [App 的标签联想接口](https://github.com/upbit/pixivpy/issues/81)，原始标签和翻译均经审核。
 
-参考了 [PixivPy 请求与刷新流程](https://github.com/upbit/pixivpy/blob/master/pixivpy3/api.py)、[App 接口参数](https://github.com/upbit/pixivpy/blob/master/pixivpy3/aapi.py)、[Web RPC 记录](https://github.com/Nandaka/PixivUtil2/wiki/WEB-RPC) 和原 [pixiviz-server](https://github.com/pwp-app/pixiviz-server)。这些是社区记录的协议，随时可能调整。只应连接自己有权使用的上游。网站不接收 Pixiv 登录密码，不提供账号代登。
+参考了 [客户端的请求与刷新流程](https://github.com/upbit/pixivpy/blob/master/pixivpy3/api.py)、[App 接口参数](https://github.com/upbit/pixivpy/blob/master/pixivpy3/aapi.py)、[Web RPC 记录](https://github.com/Nandaka/PixivUtil2/wiki/WEB-RPC) 和原 [pixiviz-server](https://github.com/pwp-app/pixiviz-server)。这些是社区记录的协议，随时可能调整。只应连接自己有权使用的上游。网站不接收 Pixiv 登录密码，不提供账号代登。
 
 | 使用方式 | 服务端密钥                                                                                                                                               |
 | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 临时访问 | `PIXIV_ACCESS_TOKEN`，过期后由运营方更新                                                                                                                 |
 | 持续刷新 | `PIXIV_REFRESH_TOKEN`、`PIXIV_CLIENT_ID`、`PIXIV_CLIENT_SECRET`、`PIXIV_HASH_SECRET` 和 `TOKEN_ENCRYPTION_KEY`。最后一项是单独生成的 32 字节 Base64 密钥 |
 
-刷新凭据优先于临时 Token。`PIXIV_USER_AGENT` 可随获授权的客户端调整。刷新只向固定 OAuth 端点发送，16 秒数据库租约协调并发，剩余 90 秒进入提前刷新期。成功后才原子替换 AES-GCM 加密的访问和刷新凭据。普通失败冷却 60 秒，授权失效冷却 15 分钟，也尊重 `Retry-After`。刷新失败时可继续使用未过期且未被拒绝的旧值。上游明确报授权失效时最多刷新并重试一次。
-
-数据库中的授权槽由客户端 ID 和初始刷新凭据的摘要选定。更换初始凭据会选择新槽，旧槽需要运营方在核对后清理。直接丢掉加密密钥会导致无法读取最新轮换结果。不要让使用同一刷新凭据的多个实例各自维护一份数据库。
+刷新凭据优先于临时访问凭据。刷新成功后服务将加密的新凭据持久化。所有使用同一授权的实例必须共享最新状态和配套加密密钥。过期备份可能已经失效，请勿在多个数据库中独立刷新同一授权。
 
 幂等读取对网络中断和部分网关错误最多重试一次。`auto` 在 App 临时故障时可退回公开接口，画师搜索可退回本地索引。403、404 和频率限制均保留原有决定。授权刷新、发信和模型 POST 不会自动重放。
 
-排查 403 时，使用 `wrangler tail` 查看 `provider-denied` 事件。事件只包含上游主机、响应分类和可选的 Ray ID。`challenge` 表示上游明确返回 [Cloudflare 验证页](https://developers.cloudflare.com/cloudflare-challenges/challenge-types/challenge-pages/detect-response/)，`html` 仅表示收到 HTML，无法仅凭格式判断拒绝原因。两者均向请求方返回 403，不切换账号、不返回旧快照，也不会把作品误记为下架。保留请求时间和 Ray ID，向上游确认接入条件。切换域名前须从目标 Worker 实测榜单、详情和图片。
+排查上游错误时只记录响应类别和必要的关联标识。请勿将原始请求头、授权材料或用户搜索词粘贴到问题报告。
 
 ### 多账号授权池
 
@@ -33,7 +31,7 @@
 - 支持 1 到 16 项，ID 与凭据都不能重复。不要与单账号 `PIXIV_ACCESS_TOKEN` 或 `PIXIV_REFRESH_TOKEN` 同时设置。仅使用访问凭据时无需客户端密钥。需要自动刷新时，在一体站构建前设置 `PIXIVIZ_SECRETS=PIXIV_TOKEN_POOL,PIXIV_CLIENT_ID,PIXIV_CLIENT_SECRET,PIXIV_HASH_SECRET,TOKEN_ENCRYPTION_KEY`，其他已启用的密钥名称也要保留。密钥值单独交给 Worker。独立 API 的 SQLite 卷会在首次使用时生成本地加密密钥，也可通过环境显式提供。
 - 账号按健康状态轮询。只有明确的授权失效才允许在同次请求中尝试另一个账号一次。内容拒绝、删除、网络失败都不会触发切号。429 会暂停整个池，按上游 `Retry-After` 等待，缺失时默认 60 秒。D1 或 SQLite 在实例间共享冷却期限。
 - 把既有单账号纳入池时保留相同的客户端、初始刷新凭据、数据库和加密密钥，以复用最近一次成功的轮换。增删成员时更新整个密钥数组。移除成员后妥善撤销旧授权，旧密文在确认不再需要后单独清理。
-- 旧版 Egg 服务的请求路径和每 45 分钟的定时任务都可能触发轮换。先核对 Redis 中短期访问授权是否仍有效。可以用仅含短期授权的隔离配置验证 `PIXIV_MODE=app`，配合 `API_STORAGE=off` 运行 `npm run smoke -- --api http://127.0.0.1:5173 --require-live-app`，将地址换成隔离实例地址。该选项会拒绝来自访客接口或缓存的结果，并检查图片和搜索等接口。正式交接前，暂停同一账号所有旧刷新写入者并等在途请求完成，核对持久卷中最新的刷新凭据。不要让两套独立数据库同时接管相同授权，也不要把密钥写入公开配置、仓库、日志或命令历史。
+- 从旧服务迁移前，确认有哪些实例和后台任务会刷新凭据。交接期间保持单一刷新方，并使用隔离的测试凭据验证接入。
 
 ## 公开接口
 
@@ -94,18 +92,12 @@ npm test
 
 ## OpenRouter
 
-默认 `DECISION_MODE=auto`。没有 `OPENROUTER_API_KEY` 时只运行本地规则。有密钥且未显式指定 `DECISION_MODEL` 时，采用下表中的分级审核，联合识别成人色情、未成年剥削、血腥猎奇与中国政治敏感内容（含中英日隐语与谐音变体）。生产可显式设置 `DECISION_MODE=tiered`，这样缺少密钥会停止提供需要审核的数据。建议另外配置独立的 `RISK_HASH_KEY`。
+远程审核由 `DECISION_MODE` 控制，凭据通过服务端密钥 `OPENROUTER_API_KEY` 提供。默认的 `auto` 在没有密钥时只运行本地规则。需要分级审核的站点可以明确使用 `tiered`，并为风险计数配置独立的 `RISK_HASH_KEY`。上线前请按供应商的[审核接口说明](https://openrouter.ai/docs/guides/features/decisions)核对数据处理范围和计费。
 
-| 场景                                             | 优先使用的免费决策模型                                                              | 免费额度不足时                                                                       |
-| ------------------------------------------------ | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| 作品、画师、联想结果、动图对应作品和普通搜索抽检 | [Decider Flash V1.3](https://openrouter.ai/perplexity/pplx-decider-flash-v1.3:free) | 保留本地拦截和已有拒绝。未完成增强审核的作品页不写快照与推荐库，标记 `no-store`      |
-| 含待审词的搜索                                   | [Decider V1.3](https://openrouter.ai/perplexity/pplx-decider-v1.3:free)             | 允许付费时使用 [HY 4.1 Flash](https://openrouter.ai/tencent/hy4.1-flash)             |
-| 风险分至少 6 或无法可靠确定风险的搜索            | Decider V1.3                                                                        | 允许付费时使用 [DeepSeek V4 Flash](https://openrouter.ai/deepseek/deepseek-v4-flash) |
-
-- 两种免费模型调用 [Decisions API](https://openrouter.ai/docs/guides/features/decisions)，每批最多 40 条，按 [noul](https://openrouter.ai/docs/guides/features/decisions-schema) 概率逐项判断，达到 0.30 或拒答即拦截。付费兜底只接受[结构化输出](https://openrouter.ai/docs/guides/features/structured-outputs)的单条布尔判定，限制输入输出单价，保留 [ZDR](https://openrouter.ai/docs/guides/features/zdr) 和禁止数据收集的路由要求。
+- 分级审核结合本地规则与模型判断。远程审核可以追加拒绝，不能覆盖本地拒绝。
 - 只有本地免费配额耗尽或上游明确报告免费模型限额时才进入下一档。共享数据库记录冷却时间。普通限流、账户限制、鉴权失败、断网、响应异常和拒答均不会触发付费。必检搜索的关键词和结果都要通过审核，额度不足时不返回仅经本地审核的结果。必检无法完成时返回 503，不能通过缓存或换节点跳过。已拒绝内容返回 403。
 - `DECISION_MODE=off` 关闭远程审核。`required` 强制每批审核成功，未指定模型时使用免费的 Decider V1.3。`auto` 下显式指定 `DECISION_MODEL` 保留严格的单模型行为，可能计费。显式 `tiered` 使用固定的分级模型。
-- 搜索先检查强拦截和旧词。普通搜索默认抽检 2%，`DECISION_SAMPLE` 可调。风险分 1、3、6 分别把概率提升至至少 15%、50%、100%。待审词必检。强拦截直接拒绝并增加风险计数，模型判定风险的查询也会增加分数。风险值按 30 分钟窗口重新计算。联想输入不直接发给模型，也不为逐键输入累加风险。
+- 用 `DECISION_SAMPLE` 调整普通搜索抽检比例。需要强制检查的请求不受普通抽检比例影响。
 - D1 或 SQLite 中使用窗口化 HMAC 标识，默认依据请求来源地址，多个使用同一出口的访客可能相互影响。传给模型前遮蔽链接、邮箱、长数字和部分账号。不会主动附带来源地址、登录邮箱、历史或收藏。部分自由文本仍可能包含个人信息，启用外部服务前应向用户说明。
-- `DECISION_DAILY_LIMIT` 默认每天 UTC 最多 600 个请求，包含失败请求。分级模式另有两个上限。`DECISION_FREE_DAILY_LIMIT` 默认 1000 次，免费决策每分钟合计最多 20 次，实际可用量以 [OpenRouter 配额](https://openrouter.ai/docs/api_reference/limits) 为准。`DECISION_PAID_DAILY_LIMIT` 默认为 0，只有明确设置正数才允许必检使用付费兜底。总上限永远优先。每个独立数据库各自计数，多节点应另外设置密钥金额上限。
-- Docker 合并部署通过私有网络的 8081 端口让图片代理核对 API 撤回表。只发送作品编号，未命中仍须核对 Pixiv 的公开分级。禁止公开此端口。独立部署需要配对时在 API 设置 `WITHDRAWAL_CHECKS=1`，在图片代理设置 `WITHDRAWAL_ORIGIN=http://api:8081` 并确保私网可达。单独部署的图片代理未配置此变量时仍使用公开分级核对。
+- 按自己的用量配置每日限制和付费预算。多节点共享预算时，使用同一审核服务集中记账，避免按节点重复分配额度。详见[节点接入](node-migration.md#共享审核预算)。
+- Docker 组合部署通过私网核对撤回状态。独立部署时可在 API 启用 `WITHDRAWAL_CHECKS`，并在图片代理配置 `WITHDRAWAL_ORIGIN`。该接口仅供配对的服务使用，请勿将其暴露到公网。

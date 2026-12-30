@@ -1,7 +1,7 @@
 [
   {
     "description": "Keep Pixiviz downloads, private calls, checks and ranges at the origin",
-    "expression": "(http.host eq \"edge.pixiviz.xyz\" and (starts_with(http.request.uri.path, \"/image/\") or starts_with(http.request.uri.path, \"/v1/\")))",
+    "expression": "(http.host eq \"services.example.org\" and (starts_with(http.request.uri.path, \"/image/\") or starts_with(http.request.uri.path, \"/v1/\")))",
     "action": "set_cache_settings",
     "action_parameters": {
       "cache": false
@@ -9,7 +9,7 @@
   },
   {
     "description": "Cache public Pixiviz reads using origin TTL, CORS and image negotiation",
-    "expression": "(http.host eq \"edge.pixiviz.xyz\" and http.request.method eq \"GET\" and not any(http.request.headers[\"range\"][*] ne \"\") and not any(http.request.headers[\"if-range\"][*] ne \"\") and not any(http.request.headers[\"if-none-match\"][*] ne \"\") and not any(http.request.headers[\"if-modified-since\"][*] ne \"\") and not any(http.request.headers[\"authorization\"][*] ne \"\") and not any(http.request.headers[\"accept\"][*] eq \"application/octet-stream\") and (http.request.uri.path in {\"/v1/illust/rank\" \"/v1/illust/detail\" \"/v1/illust/related\" \"/v1/user/detail\" \"/v1/user/illusts\" \"/v1/ugoira/meta\"} or (starts_with(http.request.uri.path, \"/image/\") and http.request.uri.path ne \"/image/health\" and http.request.uri.query eq \"\" and not lower(http.request.uri.path) contains \"/img-original/\" and not lower(http.request.uri.path) contains \"/img-zip-ugoira/\")))",
+    "expression": "(http.host eq \"services.example.org\" and http.request.method eq \"GET\" and not any(http.request.headers[\"range\"][*] ne \"\") and not any(http.request.headers[\"if-range\"][*] ne \"\") and not any(http.request.headers[\"if-none-match\"][*] ne \"\") and not any(http.request.headers[\"if-modified-since\"][*] ne \"\") and not any(http.request.headers[\"authorization\"][*] ne \"\") and not any(http.request.headers[\"accept\"][*] eq \"application/octet-stream\") and (http.request.uri.path in {\"/v1/illust/rank\" \"/v1/illust/detail\" \"/v1/illust/related\" \"/v1/user/detail\" \"/v1/user/illusts\" \"/v1/ugoira/meta\"} or (starts_with(http.request.uri.path, \"/image/\") and http.request.uri.path ne \"/image/health\" and http.request.uri.query eq \"\" and not lower(http.request.uri.path) contains \"/img-original/\" and not lower(http.request.uri.path) contains \"/img-zip-ugoira/\")))",
     "action": "set_cache_settings",
     "action_parameters": {
       "cache": true,

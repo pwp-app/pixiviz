@@ -1,6 +1,6 @@
 # API 持久化和推荐成本
 
-默认用 D1 保存账号、加密收藏、会话、配置、授权租约、审核计数、撤回记录和审核过的 JSON 快照。图片正文只进入限量内存或缓存，不写 D1、R2 或节点数据卷。独立 Docker API 在持久卷中使用 SQLite。直连香港节点的请求消耗该主机的 CPU、内存和流量，只有实际进入站点 Worker 的流量才计入站点 Worker 估算。
+默认用 D1 保存账号、加密收藏、会话、配置、授权租约、审核计数、撤回记录和审核过的 JSON 快照。图片正文只进入限量内存或缓存，不写 D1、R2 或节点数据卷。独立 Docker API 在持久卷中使用 SQLite。直连独立节点的请求消耗该主机的 CPU、内存和流量，只有实际进入站点 Worker 的流量才计入站点 Worker 估算。
 
 ## 按作品 ID 长期保存
 
@@ -25,15 +25,7 @@
 
 ### 样本及容量
 
-2026-12-30 对公开快照做了只读抽样。18 份榜单、相关作品和画师作品列表共有 423 条，31 份详情有 31 条。各自按 ID 保留最新一份，再将 3 个重叠 ID 提升到详情级别，合计 298 个作品，其中 122 个为多页。样本仅反映当前站点快照，直接访问独立节点的作品不会自动进入站点 D1。样本数量不能用于推算全站作品总数或每天新增量。
-
-| 来源   | 独立 ID | 单条 JSON | 单条压缩均值 | 单条压缩 P95 | 成组压缩均值 | SQLite 顺序 / 分散写入 |
-| ------ | ------: | --------: | -----------: | -----------: | -----------: | ---------------------: |
-| 列表   |     273 |     2,269 |          632 |          907 |          267 |              754 / 765 |
-| 详情   |      28 |     1,996 |          728 |          857 |          371 |              882 / 883 |
-| 合并后 |     298 |     2,245 |          640 |          907 |          274 |              773 / 774 |
-
-单位为字节。两组作品不同，部分列表已带完整多页信息。DEFLATE 使用 level 3，每组最多 100 条。SQLite 在内存中循环使用这些样本，以 8,192 个不同的主键填充 4 KiB 页，含时间、详情标记和 32 字节策略摘要，无额外索引。实际 D1 开销还会受页利用率和更新影响。
+容量受作品说明长度、多页比例、压缩批次和数据库页利用率影响。用下方命令在自己的数据集上测量列表与详情的平均大小和高分位值。请在本地保留抽样内容与实际流量，公开讨论时使用合成样例。
 
 `npm run cost -- --artworks` 默认按 90% 列表、10% 完整详情，给长说明、多页及碎片预留空间。D1 每条按 1,024 / 1,280 字节，R2 单条对象按 768 / 1,024 字节。分组模式按 384 / 512 字节估算正文。用 10 万个分散主键和 1,000 条包记录在本机 SQLite 测得约 71 字节/ID，模型为 D1 每个 ID 预留 80 字节。另计短期暂存和榜单槽位。GB 按十进制计算。下表采用 [Workers Paid 的 D1 额度](https://developers.cloudflare.com/d1/platform/pricing/) 和 [R2 Standard 调价后每 GB 月 0.0185 美元](https://developers.cloudflare.com/r2/pricing/)，假设账户额度可用，存量维持整月。当前价格可用 `--r2-rate 0.015` 复算。
 
@@ -71,7 +63,7 @@ npm run cost -- --artworks --ids 100000000 --new-ids 1000000 --promotions 100000
 npm run cost -- --artworks --ids 100000000 --size-multiplier 2 --shared-gb 1.15536 --shared-writes 28742960
 ```
 
-用 `npx tsx scripts/measure-artworks.ts --local /path/to/api.sqlite` 重测现有 SQLite，也可以使用 `--remote pixiviz` 只读查询 D1。只读取最多 128 份压缩后不超过 128 KiB 的公开快照，仅输出聚合数据。抽样上限可能使长尾数据被低估，需定期复核。测量会产生一次数据库查询。
+用 `npx tsx scripts/measure-artworks.ts --local /path/to/api.sqlite` 重测现有 SQLite，也可以使用 `--remote <数据库名>` 只读查询 D1。只读取最多 128 份压缩后不超过 128 KiB 的公开快照，仅输出聚合数据。抽样上限可能使长尾数据被低估，需定期复核。测量会产生一次数据库查询。
 
 ## 先控制写入
 
@@ -85,7 +77,7 @@ npm run cost -- --artworks --ids 100000000 --size-multiplier 2 --shared-gb 1.155
 
 用 `npx tsx scripts/pv-cost.ts .local/pv-input.json` 读取 [Projection](../scripts/pv-cost.ts) 数组。每个场景都按 30 天估算。输入只需汇总数字，真实流量和其他项目用量放在被忽略的本地目录。具体字段可参考[合成样例](../tests/artwork-cost.test.ts)。
 
-1. `pv` 用两个正式域名在 [Cloudflare Web Analytics](https://developers.cloudflare.com/web-analytics/about/) 的非机器人浏览量。比较最近完整 30 日、上个 30 日、近 7 日折算 30 日。不要叠加 HTTP HTML 请求、资源请求或 SSR 子请求。
+1. `pv` 用站点在 [Cloudflare Web Analytics](https://developers.cloudflare.com/web-analytics/about/) 的非机器人浏览量。比较最近完整 30 日、上个 30 日、近 7 日折算 30 日。不要叠加 HTTP HTML 请求、资源请求或 SSR 子请求。
 2. `other` 用同一账户剔除本站后的 Workers Standard 请求与 CPU 毫秒、D1 行数和 GB、R2 A/B 类操作和 GB。短窗口只缩放操作量，容量取每日峰值均值。用 `r2Rate` 指定适用费率。按账户分别计算加入前后费用，共享额度和基础费只算一次。
 3. `sample` 在相同起止时间内统计浏览器 PV、本站 Worker 和 D1 计量、浏览器直连 API 和 SSR 回源。启用固定节点和作品库后，假设浏览器 API 都改走本站，图片仍直连。已有 SSR 调用只预留每次 5 ms 额外 CPU。新增 API CPU 用原 Worker 的均值估算。
 4. 作品数用审核通过的非空快照，按时间排序后统计总出现次数、不同 ID、详情、先列表后补全的数量、每页至少 16 个新 ID 的直写数量和可恢复顺序的页数。`pagesPerDay` 可限制预计的每日入库页数，省略时按样本比例外推。审核额度、缓存复用和过期都会影响它。快照留存数无法还原所有历史写入。
@@ -119,9 +111,9 @@ npm run cost -- --traffic --api 300000000 --images 1000000000 --edge-hit 0.5 --a
 ```
 
 - `--image-detail-checks` 填预览授权额外触发的详情或动图快照查找次数，不增加外部 Worker 请求数。`--image-hit` 只影响预览回源次数。真实 CPU 用 Workers Analytics 的 CPU 时间替换，不能用页面耗时替代。Worker 透传源格式。自部署图片转码使用节点 CPU。
-- 根据 D1 Insights 观察到的查询量级，示例按每个 API 检查 8 行、预览 2 行、额外快照读取 5 行、快照写入读取 7 行、索引填充读取 95 行、推荐查询读取 524 行估算。每份快照默认尝试 10 张卡片。若关闭推荐，设置 `--cards-per-fill 0 --catalog-lookups 0`。撤回含时间索引、旧卡片及过期清理，暂按 6 行写入估计。用 `--other-reads`、`--other-writes` 补录鉴权、审核、策略切换及其他业务。免费版每日仅 500 万行读和 10 万行写，单库 500 MB。
+- 估算时可参考自己的 D1 Insights。示例按每个 API 检查 8 行、预览 2 行、额外快照读取 5 行、快照写入读取 7 行、索引填充读取 95 行、推荐查询读取 524 行估算。每份快照默认尝试 10 张卡片。若关闭推荐，设置 `--cards-per-fill 0 --catalog-lookups 0`。撤回含时间索引、旧卡片及过期清理，暂按 6 行写入估计。用 `--other-reads`、`--other-writes` 补录鉴权、审核、策略切换及其他业务。免费版每日仅 500 万行读和 10 万行写，单库 500 MB。
 - 账号每次成功同步替换一份加密副本。按每户 64 KiB，1 万户占 0.655 GB，10 万户占 6.554 GB。上传请求上限为 1,800,000 字节，接近上限的 6,000 户就可能超过单库容量。以实际密文平均大小调整 `--library-kib`。模型另给快照、推荐和其他表分别预留 0.30、0.10、0.10 GB。检查两种方案各自的 `single_D1_fits`。仅把快照移至 R2 无法解决账号表超限。
-- 限额按均匀流量估算，单日流量尖峰会提前耗尽当日预算。示例假设其他应用没有占用 Workers 和 R2 的免费额度。用 `npx wrangler d1 info pixiviz --json` 查看库大小及近 24 小时的 `rows_read_24h`、`rows_written_24h`。用 `npx wrangler d1 insights pixiviz --time-period 1d --sort-by writes` 定位热点，查询样本和实际账单可能不同。避免在公开日志中记录具体 SQL 或搜索词。
+- 限额按均匀流量估算，单日流量尖峰会提前耗尽当日预算。示例假设其他应用没有占用 Workers 和 R2 的免费额度。用 `npx wrangler d1 info "$DATABASE_NAME" --json` 查看库大小及近 24 小时的 `rows_read_24h`、`rows_written_24h`。用 `npx wrangler d1 insights "$DATABASE_NAME" --time-period 1d --sort-by writes` 定位热点，查询样本和实际账单可能不同。避免在公开日志中记录具体 SQL 或搜索词。
 
 已有实际操作量时，`npm run cost` 只比较存储增量。传入经过边缘命中及限额后的快照读写次数，共享 D1 项包括预算计数、索引、撤回、账号和其他数据库用量。
 

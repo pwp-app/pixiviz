@@ -67,7 +67,7 @@ test('a locally reviewed node response cannot authorize media, snapshots or reco
 test('changing the pinned node revision isolates snapshots and recommendation cards at the same origin', async (t) => {
   const { DB } = database(t);
   const guest = { DB, publicSource: pinned() };
-  const app = { ...guest, PUBLIC_NODE_REVISION: 'hk-app-tiered-1' };
+  const app = { ...guest, PUBLIC_NODE_REVISION: 'release-1' };
   const rank = local('/v1/illust/rank');
   const related = local('/v1/illust/related?id=9200&local=1');
   const calls = t.mock.method(globalThis, 'fetch', async () =>
@@ -79,7 +79,7 @@ test('changing the pinned node revision isolates snapshots and recommendation ca
   assert.equal(calls.mock.callCount(), 1);
 
   calls.mock.mockImplementation(async () => nodeReply({ illusts: [art(9300)], has_more: false }));
-  for (const env of [app, { ...app, PUBLIC_NODE_REVISION: 'hk-app-tiered-2' }]) {
+  for (const env of [app, { ...app, PUBLIC_NODE_REVISION: 'release-2' }]) {
     const fresh = await api(rank, env);
     assert.equal(fresh.headers.get('x-pixiviz-cache'), 'miss');
     assert.equal((await fresh.json()).illusts[0].id, 9300);

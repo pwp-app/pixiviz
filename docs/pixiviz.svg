@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 330" width="1200" height="330" role="img" aria-labelledby="title desc">
+  <title id="title">Pixiviz</title>
+  <desc id="desc">粉橘色的落日映在湖面上，远山、飞鸟和松林穿过三幅画框。</desc>
+  <defs>
+    <linearGradient id="paper" x2="1" y2=".5">
+      <stop stop-color="#fff1eb"/><stop offset="1" stop-color="#f9d8de"/>
+    </linearGradient>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#9975ba"/><stop offset=".36" stop-color="#ed8ca0"/>
+      <stop offset=".64" stop-color="#ffbd92"/><stop offset="1" stop-color="#ffedbe"/>
+    </linearGradient>
+    <linearGradient id="lake" x2="0" y2="1">
+      <stop stop-color="#ffdcac"/><stop offset=".48" stop-color="#ea8da1"/><stop offset="1" stop-color="#9869ac"/>
+    </linearGradient>
+    <clipPath id="panels">
+      <rect x="580" y="74" width="158" height="212" rx="19"/>
+      <rect x="752" y="25" width="202" height="280" rx="19"/>
+      <rect x="968" y="50" width="158" height="211" rx="19"/>
+    </clipPath>
+    <path id="star" d="M0-17Q1-1 15 0 1 1 0 17-1 1-15 0-1-1 0-17"/>
+    <path id="pine" d="M0 0-4-2-2-4-9-3-5-8-8-7-4-12-6-12-3-17-5-16-1-24-2-23 0-32 2-22 1-23 5-16 3-17 7-11 4-12 8-7 5-8 10-2 2-4 4-2Z"/>
+    <g id="grove">
+      <use href="#pine" transform="translate(0 3) scale(.8)"/>
+      <use href="#pine" transform="translate(10 1) scale(1.15)"/>
+      <use href="#pine" transform="translate(20 2) scale(.65)"/>
+      <use href="#pine" transform="translate(29) scale(.94)"/>
+      <use href="#pine" transform="translate(41 4) scale(1.38)"/>
+      <use href="#pine" transform="translate(55 3) scale(.84)"/>
+    </g>
+  </defs>
+  <rect width="1200" height="330" rx="24" fill="url(#paper)"/>
+  <circle cx="878" cy="163" r="313" fill="#fff8ef" opacity=".36"/>
+  <circle cx="878" cy="163" r="287" stroke="#fff9f5" stroke-width="2" fill="none"/>
+  <g transform="translate(83 93) skewX(-6)" fill="none" stroke="#502e49" stroke-width="18" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M14 93V5H49C97 5 96 61 48 61H14"/>
+    <path d="M107 38V93M143 38L191 93M191 38L143 93M226 38V93M261 38L285 93 310 38M343 38V93M380 38H426L378 93H427"/>
+    <path d="M107 4h.1M226 4h.1M343 4h.1" stroke="#dd687e" stroke-width="21"/>
+  </g>
+  <g fill="#ac5264">
+    <text x="85" y="241" font-family="Arial, Helvetica, sans-serif" font-size="16" letter-spacing="5.2" font-weight="bold">ILLUSTRATION GALLERY</text>
+    <path d="M397 235H478" stroke="#c97885" stroke-width="2"/>
+    <use href="#star" transform="translate(495 235) scale(.67)"/>
+  </g>
+  <g clip-path="url(#panels)">
+    <path fill="url(#sky)" d="M570 25H1130V218H570Z"/>
+    <circle cx="856" cy="149" r="74" fill="#fff9c8" opacity=".16"/>
+    <circle cx="856" cy="149" r="55" fill="#fff9c8" opacity=".28"/>
+    <circle cx="856" cy="149" r="43" fill="#fffacf"/>
+    <path fill="#ffe2c4" opacity=".65" d="M571 102H703L687 100H627L612 97H571ZM928 116H1140V97L1084 100 1062 108 996 110 972 114ZM712 132H866L838 129H782L746 124 683 126Z"/>
+    <path fill="#da7998" d="M570 137L645 126 651 131 680 124 735 152 756 151 790 165 816 158 845 179 884 162 900 163 959 131 973 132 996 118 1008 120 1071 87 1140 115V220H570Z"/>
+    <path fill="#ac6390" d="M570 117L624 136 660 154 672 153 706 169 753 165 769 173 791 174 822 194 875 188 913 167 933 168 981 147 1003 148 1063 129 1140 111V217H570Z"/>
+    <path fill="#845580" d="M570 148Q644 143 698 179L747 179 790 203 874 211 936 188 953 188 1028 163 1056 169 1140 134V220H570Z"/>
+    <path fill="url(#lake)" d="M570 206H1140V310H570Z"/>
+    <path fill="#ffefbe" d="M793 207H922L866 212 894 215 873 218 901 222H829L847 218 806 216 852 211ZM829 228H882L868 231H840ZM802 238H876L859 241ZM838 249H898L873 251ZM825 264H858L848 266Z"/>
+    <path fill="#ffc8b1" d="M698 216H797L745 219ZM756 228H810L776 230ZM930 223H980L970 225ZM792 268H842L815 270Z"/>
+    <g fill="#62436c">
+      <path d="M570 158L663 189 690 196 722 212 794 221H570ZM947 205L986 195 1045 174 1076 170 1140 149V214H888Z"/>
+      <use href="#grove" transform="translate(621 183) scale(.73)"/>
+      <use href="#grove" transform="translate(664 200) scale(.54)"/>
+      <use href="#grove" transform="translate(1006 190) scale(.75)"/>
+      <use href="#grove" transform="translate(1050 176)"/>
+    </g>
+    <g fill="#462f57">
+      <path d="M570 207L656 242Q748 249 843 307H570ZM861 310L933 272 1006 238 1140 182V310Z"/>
+      <use href="#grove" transform="translate(579 228) scale(1.85)"/>
+      <use href="#grove" transform="translate(653 250) scale(1.24)"/>
+      <use href="#grove" transform="translate(710 264) scale(.91)"/>
+      <use href="#grove" transform="translate(767 288) scale(.69)"/>
+      <use href="#grove" transform="translate(909 289)"/>
+      <use href="#grove" transform="translate(980 256) scale(1.14)"/>
+      <use href="#grove" transform="translate(1048 232) scale(2.18)"/>
+    </g>
+    <path d="M786 91q9-2 15 5 3-10 13-13M820 72q8-1 10 4 4-9 10-9M894 99q5-3 11 0 1-6 7-8" stroke="#693f64" stroke-width="3.3" fill="none" stroke-linecap="round"/>
+    <g fill="#ffeecd">
+      <use href="#star" transform="translate(923 53) scale(.53)"/>
+      <use href="#star" transform="translate(691 98) scale(.42)"/>
+      <use href="#star" transform="translate(982 85) scale(.37)"/>
+    </g>
+  </g>
+  <use href="#star" transform="translate(708 40)" fill="#e68890"/>
+  <use href="#star" transform="translate(1145 100) scale(.6)" fill="#fff"/>
+  <use href="#star" transform="translate(992 290) scale(.76)" fill="#ce7688"/>
+</svg>
