@@ -2,7 +2,7 @@ import type { Handle, HandleFetch } from '@sveltejs/kit/hooks';
 import '#core/safety/worker.ts';
 import { waitUntil } from 'cloudflare:workers';
 import { version } from '$app/env';
-import { getBoot } from '#lib/server/directory.ts';
+import { getBoot, recoveryEndpoint } from '#lib/server/directory.ts';
 import type { ShellInfo } from '#lib/directory.ts';
 import { identifyNodeRequest } from '#core/node-headers.ts';
 import { isSearchPage, robotsDirective } from '#lib/links.ts';
@@ -40,7 +40,13 @@ export const handle: Handle = async ({ event, resolve }) => {
   if (event.route.id === '/shell' && !event.isDataRequest) {
     const { endpoints, mail, directory } = await getBoot();
     const { revision, expiresAt } = directory;
-    const info: ShellInfo = { endpoints, mail, revision, expiresAt };
+    const info: ShellInfo = {
+      endpoints,
+      mail,
+      revision,
+      expiresAt,
+      recoveryEndpoint: recoveryEndpoint(endpoints),
+    };
     headers.set('x-pixiviz-shell', JSON.stringify(info));
     headers.set('x-robots-tag', 'noindex');
     headers.set('cache-control', 'no-store');

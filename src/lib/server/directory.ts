@@ -16,6 +16,17 @@ export function siteOrigin(site: Site, url: URL) {
 const parsedByDb = new WeakMap<Database, CachedConfig>();
 const inflightByDb = new WeakMap<Database, Promise<Boot>>();
 
+export function recoveryEndpoint(endpoints: string[]) {
+  const value = bindings.JINDAN_RECOVERY_MIRROR?.trim();
+  if (!value || endpoints.length >= 8) return;
+  try {
+    const endpoint = origins([value])[0] + '/jdc';
+    if (!endpoints.includes(endpoint)) return endpoint;
+  } catch {
+    console.warn('Invalid JINDAN_RECOVERY_MIRROR');
+  }
+}
+
 async function loadBoot(db: Database | undefined): Promise<Boot> {
   const endpoints = ['/jdc'];
   try {
@@ -56,6 +67,12 @@ async function loadBoot(db: Database | undefined): Promise<Boot> {
           previous.site.expiresAt > Date.now()
         ) {
           directory = structuredClone(previous.site);
+          // A warm isolate may reuse the projection for hours. The active row
+          // was just checked, so mirrors can receive a fresh bounded lifetime.
+          directory.expiresAt = Math.min(
+            row.ends_at === null ? Infinity : row.ends_at * 1000,
+            Date.now() + 86400000,
+          );
         } else {
           const text =
             row.payload ??

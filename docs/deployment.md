@@ -149,7 +149,29 @@ test -n "$PIXIVIZ_DB_ID" && npm run build && npx cf deploy --prebuilt --dry-run 
 - 启用**长期作品库**前应用 `0011_artworks_pixiv.sql`，准备独立私有桶 `pixiviz-artworks`。一体站设置 `PIXIVIZ_ARTWORK_STORAGE=r2`，可保留 `PIXIVIZ_API_STORAGE=d1`，构建后预检应列出 `ARTWORKS`。独立 API Worker 在 `deploy/wrangler.api.jsonc` 中启用示例的 `ARTWORKS` 绑定。不要给 `works/v1/` 设置短期过期或公开访问。每个环境隔离数据库和桶，避免索引和对象错配。参见[长期作品库费用与回退](storage.md#按作品-id-长期保存)。
 - 启用作品库且 `PUBLIC_NODE` 被当前目录授权时，自动 API 请求先经站点 Worker 转发给该节点，便于归档和故障取回。手选节点仍然直连。直接访问独立 Docker 节点的结果不会自动进入站点作品库。
 - 要在 R2 保存 **API 快照**，在控制台或用 `npx wrangler r2 bucket create pixiviz-api` 创建私有桶，给 `public/v3/` 设置[对象生命周期](https://developers.cloudflare.com/r2/buckets/object-lifecycles/)，至少保留一天。主站构建前设置 `PIXIVIZ_API_STORAGE=r2`，确认预检列出 `ARCHIVE`。账号、公告和推荐索引继续使用原 D1。
-- 主站直接提供 `/jdc`。要为它增加**备用目录**，创建单独的 `jindan-public` 桶，按 [JinDan 镜像说明](https://github.com/backrunner/jindan#optional-mirror-on-cloudflare) 核对 `DIRECTORIES` 绑定和 `APP=pixiviz`。保持桶私有，由镜像 Worker 对外提供目录。不要把 API 快照或密钥放入该桶。
+
+#### 同时托管目录和静态资源
+
+主站直接提供 `/jdc`。将 `deploy/wrangler.jindan.jsonc` 复制到 `.local/wrangler.jindan.jsonc`，替换主站来源、镜像域名和桶名。镜像 Worker 只需绑定独立的私有 R2 桶和公开的 `SITE_ORIGIN`，不要绑定账号库、API 快照或登录密钥。两个域名共用一份数据，只能应对部分域名不可达的情况。
+
+```sh
+# 首次部署。示例配置使用 pixiviz-jindan 桶
+npx wrangler r2 bucket create pixiviz-jindan
+npx wrangler deploy -c .local/wrangler.jindan.jsonc --dry-run
+npx wrangler deploy -c .local/wrangler.jindan.jsonc
+
+# 每次发布主站前，使用本次正式构建，保留旧版文件
+npm run build:wrangler
+node scripts/mirror-assets.mjs pixiviz-jindan --remote
+```
+
+定时任务每小时从主站拉取有效的公开目录。第一次启用和切换版本时，可先用下方命令立即上传相同版本的 `directory.json`，把示例桶名替换成实际桶名。同步失败或收到更低版本会保留旧对象，过期后镜像返回 503。镜像只接受公开的 `GET /jdc` 和 `GET /_app/immutable/` 下的 JS、CSS。验证跨域请求时使用无 Cookie、无 Referer 的请求，确认不会收到交互式验证页面。
+
+将主镜像来源写入 `PIXIVIZ_JINDAN_MIRRORS`，可另设一个 `PIXIVIZ_JINDAN_RECOVERY_MIRROR`，仅在 SW 恢复时加入目录查询。常规镜像最多 7 个，使用恢复专用地址时为它留一个名额。在 [D1 目录](migration.md#发布站点配置) 的 `services.assets` 中按顺序填写主备来源。部署前核对两个镜像的版本、文件和跨域响应，发布主站时直接使用上一步的构建产物。
+
+#### 仅托管目录
+
+也可创建单独的 `jindan-public` 桶，按 [JinDan 镜像说明](https://github.com/backrunner/jindan#optional-mirror-on-cloudflare) 核对 `DIRECTORIES` 绑定和 `APP=pixiviz`。保持桶私有，由镜像 Worker 对外提供目录。
 
 在 Pixiviz 仓库按[动态目录说明](migration.md#发布站点配置)准备好 `.local/site.json`，使用与主站当前有效配置相同的版本号生成镜像。以下命令会写入远程对象，示例版本为 1。
 
@@ -234,7 +256,7 @@ npm run test:cloudflare
 
 `test:cloudflare` 先构建 SvelteKit 并执行部署预检，再用 Wrangler 生成两个独立 Worker 的部署包。测试在 [Miniflare](https://developers.cloudflare.com/workers/testing/miniflare/get-started/) 中启动这三份产物，加载预编译的审核模块和临时数据库，检查资源绑定、筛选结果、D1 或 R2 持久化、图片 Cache API 命中、模拟邮件、SSR、PWA 资源和独立路由边界。上游由测试提供，测试不会发布、修改生产数据库或寄出邮件。真实发信、域名和公网回源需要在目标环境另行验收。
 
-一体版、API 和图片 Worker 使用同一[兼容日期](https://developers.cloudflare.com/workers/configuration/compatibility-dates/)。升级 Wrangler 时对齐本地 workerd 支持的日期，同时更新 `cloudflare.config.ts`、两个 `deploy/wrangler.*.jsonc` 和 `scripts/local-d1.mjs`。更新安装脚本依赖后，使用 npm 12 的 `npm install-scripts ls` 检查版本并复核 `package.json` 中的授权。同步核对 `Dockerfile` 的 Node.js 镜像和 esbuild 版本。CI 在干净安装后运行 `npm audit --audit-level=high`，高危及以上告警将使检查失败。
+一体版、API、图片和 JinDan Worker 使用同一[兼容日期](https://developers.cloudflare.com/workers/configuration/compatibility-dates/)。升级 Wrangler 时对齐本地 workerd 支持的日期，同时更新 `cloudflare.config.ts`、三个 `deploy/wrangler.*.jsonc` 和 `scripts/local-d1.mjs`。更新安装脚本依赖后，使用 npm 12 的 `npm install-scripts ls` 检查版本并复核 `package.json` 中的授权。同步核对 `Dockerfile` 的 Node.js 镜像和 esbuild 版本。CI 在干净安装后运行 `npm audit --audit-level=high`，高危及以上告警将使检查失败。
 
 按 [Workers 平台限制](https://developers.cloudflare.com/workers/platform/limits/) 核对未压缩的 Worker 代码大小（64 MiB）、单个静态文件（25 MiB）和免费版静态文件数（20,000 个）。运行时 CPU、内存及请求数量仍受套餐限制。上线前应在实际套餐查看首页 SSR、搜索和批量审核的 CPU 时间与错误率。
 

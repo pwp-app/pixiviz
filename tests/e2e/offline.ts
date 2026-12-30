@@ -67,7 +67,7 @@ export const pwa = test.extend<{ origin: Origin; disconnect: () => Promise<void>
           // Each loopback mirror gets a random port after the app was built.
           if (mirror && req.url === '/shell') {
             const meta = JSON.parse(String(reply.headers['x-pixiviz-shell']));
-            meta.endpoints.push(mirror + '/jdc');
+            meta.recoveryEndpoint = mirror + '/jdc';
             reply.headers['x-pixiviz-shell'] = JSON.stringify(meta);
           }
           res.writeHead(reply.statusCode!, reply.headers);

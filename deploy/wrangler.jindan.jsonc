@@ -1,0 +1,16 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "pixiviz-jindan",
+  "main": "../services/worker-jindan.ts",
+  "compatibility_date": "2026-12-17",
+  "compatibility_flags": ["fetch_redirect_error"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "vars": { "SITE_ORIGIN": "https://gallery.example.org" },
+  "routes": [
+    { "pattern": "jindan.example.org", "custom_domain": true },
+    { "pattern": "jindan.example.net", "custom_domain": true }
+  ],
+  "r2_buckets": [{ "binding": "DIRECTORIES", "bucket_name": "pixiviz-jindan" }],
+  "triggers": { "crons": ["17 * * * *"] }
+}

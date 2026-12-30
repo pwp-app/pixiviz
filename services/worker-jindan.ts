@@ -1,0 +1,88 @@
+import type { R2Bucket, R2ObjectBody } from '@cloudflare/workers-types';
+import { discover, isRecord, origins, parseDirectory } from '#jindan';
+import { decodeSettings } from '#lib/directory.ts';
+
+type Env = { DIRECTORIES: R2Bucket; SITE_ORIGIN: string };
+const key = 'directory.json';
+const asset = /^\/_app\/immutable\/(?:[a-zA-Z0-9_-]+\/)+[a-zA-Z0-9_.-]+\.(?:js|css)$/;
+const headers = {
+  'access-control-allow-origin': '*',
+  'x-content-type-options': 'nosniff',
+  'cache-control': 'no-store',
+};
+
+async function read(object: R2ObjectBody | null) {
+  if (!object || object.size > 65536) return;
+  const envelope = await object.json<unknown>();
+  if (isRecord(envelope) && envelope.code === 0 && isRecord(envelope.data)) return envelope.data;
+}
+
+export default {
+  async fetch(request: Request, env: Env) {
+    const { pathname } = new URL(request.url);
+    if (request.method !== 'GET') {
+      return new Response(null, { status: 405, headers: { ...headers, allow: 'GET' } });
+    }
+    if (pathname === '/jdc') {
+      try {
+        const data = parseDirectory(await read(await env.DIRECTORIES.get(key)), 'pixiviz', decodeSettings);
+        if (data.revision > 0) {
+          return Response.json(
+            { code: 0, data },
+            {
+              headers: { ...headers, 'cache-control': 'public, max-age=0, s-maxage=30, must-revalidate' },
+            },
+          );
+        }
+      } catch {
+        // Expired, unreadable or malformed snapshots must not become a new directory.
+      }
+      return Response.json({ code: 1 }, { status: 503, headers });
+    }
+    if (asset.test(pathname)) {
+      const object = await env.DIRECTORIES.get(pathname.slice(1));
+      if (object) {
+        return new Response(object.body as unknown as ReadableStream, {
+          headers: {
+            ...headers,
+            'content-type': pathname.endsWith('.js') ? 'application/javascript' : 'text/css',
+            'cache-control': 'public, max-age=31536000, immutable',
+          },
+        });
+      }
+    }
+    return new Response(null, { status: 404, headers });
+  },
+
+  async scheduled(_event: unknown, env: Env) {
+    const snapshot = await env.DIRECTORIES.get(key);
+    const previous = await read(snapshot).catch(() => undefined);
+    const { directory } = await discover({
+      origin: origins([env.SITE_ORIGIN])[0],
+      endpoints: ['/jdc'],
+      app: 'pixiviz',
+      decode: decodeSettings,
+      timeout: 10000,
+    });
+    // Keep the last published revision even if the site falls back to defaults
+    // during a database outage. Never extend a snapshot's expiry ourselves.
+    if (
+      !directory.revision ||
+      (typeof previous?.revision === 'number' && directory.revision < previous.revision)
+    ) {
+      throw new Error('Refusing obsolete directory');
+    }
+    if (
+      directory.revision === previous?.revision &&
+      typeof previous.expiresAt === 'number' &&
+      directory.expiresAt <= previous.expiresAt
+    )
+      return;
+    const body = JSON.stringify({ code: 0, data: directory });
+    if (new TextEncoder().encode(body).length > 65536) throw new Error('Directory too large');
+    await env.DIRECTORIES.put(key, body, {
+      httpMetadata: { contentType: 'application/json' },
+      onlyIf: snapshot ? { etagMatches: snapshot.etag } : { etagDoesNotMatch: '*' },
+    });
+  },
+};

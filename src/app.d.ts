@@ -19,6 +19,7 @@ declare global {
       SITE_ORIGIN?: string;
       PUBLIC_NODE?: string;
       JINDAN_MIRRORS?: string;
+      JINDAN_RECOVERY_MIRROR?: string;
       SPONSOR_API?: string;
     }
   }

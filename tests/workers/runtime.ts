@@ -47,7 +47,7 @@ function manifest(root: string, mainModule: string): Manifest {
     size += contents.byteLength;
     modules[file.replaceAll('\\', '/')] = { type, contents };
   }
-  assert.equal(wasm, 1, 'Missing or duplicated moderation module');
+  assert.equal(wasm, mainModule === 'worker-jindan.js' ? 0 : 1, 'Unexpected moderation module count');
   assert.equal(renderers, root === join(platform, 'bundle') ? 1 : 0, 'Only the site renders OG images');
   assert.ok(size <= 64 * MiB, 'Uncompressed Worker exceeds the size limit');
   assert.ok(modules[mainModule], 'Missing Worker entry module');
@@ -88,7 +88,7 @@ export function site(): Config {
   };
 }
 
-export function standalone(kind: 'api' | 'image', target: string, date: string): Config {
+export function standalone(kind: 'api' | 'image' | 'jindan', target: string, date: string): Config {
   const config = resolve('deploy/wrangler.' + kind + '.jsonc');
   const options = unstable_readConfig({ config }, { hideWarnings: true });
   assert.ok(options.main && options.name);
@@ -120,7 +120,11 @@ export function standalone(kind: 'api' | 'image', target: string, date: string):
     assert.equal(entry.migrations_pattern, '../migrations/*_pixiv.sql');
   }
   for (const entry of options.r2_buckets) env[entry.binding] = { type: 'r2', name: entry.bucket_name };
-  if (kind === 'image') {
+  if (kind === 'jindan') {
+    assert.deepEqual(Object.keys(env).sort(), ['DIRECTORIES', 'SITE_ORIGIN']);
+    assert.equal(env.DIRECTORIES.type, 'r2');
+    assert.equal(options.triggers.crons?.length, 1);
+  } else if (kind === 'image') {
     assert.equal(options.images, undefined);
     assert.deepEqual(options.d1_databases, []);
     assert.deepEqual(options.r2_buckets, []);

@@ -81,7 +81,8 @@ export async function recover(cache: Cache, missing: string[]) {
   const { directory } = await discover({
     app: 'pixiviz',
     origin: self.location.origin,
-    endpoints: info.endpoints,
+    // Keep the normal endpoint list (and its revision cache key) unchanged.
+    endpoints: info.recoveryEndpoint ? [...info.endpoints, info.recoveryEndpoint] : info.endpoints,
     decode: decodeSettings,
     timeout: 2500,
   });

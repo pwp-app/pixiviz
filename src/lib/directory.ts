@@ -20,7 +20,8 @@ export type Settings = {
 export type Site = Directory<Settings> & { viaSite?: string };
 export type Boot = { directory: Site; endpoints: string[]; mail: boolean; recovered?: 'network' | 'cache' };
 export type PageBoot = { boot: Boot; siteOrigin: string; restricted: boolean };
-export type ShellInfo = Pick<Boot, 'endpoints' | 'mail'> & Pick<Site, 'revision' | 'expiresAt'>;
+export type ShellInfo = Pick<Boot, 'endpoints' | 'mail'> &
+  Pick<Site, 'revision' | 'expiresAt'> & { recoveryEndpoint?: string };
 
 export function restrictedBrowser(site: Site, agent: string) {
   return site.settings.antiShare && /MicroMessenger|\bQQ\//i.test(agent);

@@ -12,6 +12,7 @@ import { parseQuery } from '../../core/pixiv/query';
 import { policyHash } from '../../core/safety/version';
 import { art, master } from '../fixtures';
 import { migrate, site, standalone } from './runtime';
+import { publicDirectory } from '../../src/lib/directory';
 
 const integrated = site();
 const icon = readFileSync('static/icons/android-chrome-192x192.png');
@@ -77,6 +78,8 @@ for (const target of ['site', 'api', 'image'] as const) {
       env.DECISION_MODE = { type: 'text', value: 'off' };
       delete env.PUBLIC_DIRECTORY;
       delete env.JINDAN_MIRRORS;
+      if (target === 'site')
+        env.JINDAN_RECOVERY_MIRROR = { type: 'text', value: 'https://standby.example.org' };
     }
     const outbound: string[] = [];
     const recommendations = Promise.withResolvers<void>();
@@ -235,7 +238,10 @@ for (const target of ['site', 'api', 'image'] as const) {
         assert.equal(new URL(restricted.headers.get('location')!, origin).pathname, '/anti-share');
         const shell = await get('/shell');
         assert.equal(shell.headers.get('cache-control'), 'no-store');
-        assert.equal(JSON.parse(shell.headers.get('x-pixiviz-shell')!).revision, 14);
+        const info = JSON.parse(shell.headers.get('x-pixiviz-shell')!);
+        assert.equal(info.revision, 14);
+        assert.deepEqual(info.endpoints, ['/jdc']);
+        assert.equal(info.recoveryEndpoint, 'https://standby.example.org/jdc');
         assert.doesNotMatch(await shell.text(), /node_ids|data-sveltekit-fetched|<main/);
         assert.deepEqual(await (await get('/announcements')).json(), { announcements: [] });
         const base = origin + '/_pixiviz/cache/1/';
@@ -699,4 +705,66 @@ test('archive uses local D1, R2 and the pinned node through the site even for au
   const reduced = (await (await get(rank)).json()) as { illusts: { id: number }[] };
   assert.equal(reduced.illusts.length, 24);
   assert.equal(reduced.illusts[0].id, 38101);
+});
+
+test('JinDan mirrors only valid snapshots and immutable code in local workerd', async (t) => {
+  const temp = mkdtempSync(join(tmpdir(), 'pixiviz-jindan-'));
+  t.after(() => rmSync(temp, { force: true, recursive: true }));
+  const config = standalone('jindan', temp, integrated.compatibilityDate);
+  let source = publicDirectory({ services: { assets: ['https://mirror.example.org'] } }, 3);
+  const runtime = new Miniflare({
+    cf: false,
+    enableDevRegistry: false,
+    workers: [
+      {
+        config,
+        dev: {
+          outboundService: {
+            type: 'fetcher',
+            handler(request) {
+              assert.equal(request.url, 'https://gallery.example.org/jdc');
+              return EdgeResponse.json({ code: 0, data: source });
+            },
+          },
+        },
+      },
+    ],
+  });
+  t.after(() => runtime.dispose());
+  const bucket = await runtime.getR2Bucket('DIRECTORIES');
+  const worker = await runtime.getWorker();
+  const get = (path: string) => runtime.dispatchFetch(origin + path);
+  assert.equal((await get('/jdc')).status, 503);
+  assert.equal((await worker.scheduled()).outcome, 'ok');
+  const directory = await get('/jdc');
+  assert.equal(directory.headers.get('access-control-allow-origin'), '*');
+  assert.deepEqual(await directory.json(), { code: 0, data: source });
+  const first = source;
+  source = { ...first, expiresAt: first.expiresAt - 1000 };
+  assert.equal((await worker.scheduled()).outcome, 'ok');
+  assert.deepEqual(await (await get('/jdc')).json(), { code: 0, data: first });
+  source = publicDirectory({}, 4);
+  assert.equal((await worker.scheduled()).outcome, 'ok');
+  assert.deepEqual(await (await get('/jdc')).json(), { code: 0, data: source });
+  await bucket.put('directory.json', JSON.stringify({ code: 0, data: { ...source, expiresAt: 1 } }));
+  assert.equal((await get('/jdc')).status, 503);
+  await bucket.put('directory.json', JSON.stringify({ code: 0, data: { ...source, app: 'other' } }));
+  assert.equal((await get('/jdc')).status, 503);
+  assert.equal((await get('/directory.json')).status, 404);
+  assert.equal((await runtime.dispatchFetch(origin + '/jdc', { method: 'POST' })).status, 405);
+  for (const [ext, mime] of [
+    ['js', 'application/javascript'],
+    ['css', 'text/css'],
+  ]) {
+    const path = '_app/immutable/entry/start.test.' + ext;
+    await bucket.put(path, 'test');
+    const result = await get('/' + path);
+    assert.equal(result.headers.get('content-type'), mime);
+    assert.equal(result.headers.get('access-control-allow-origin'), '*');
+    assert.equal(await result.text(), 'test');
+  }
+  for (const path of ['secret.js', '_app/immutable/entry/start.test.js.map', 'account/library']) {
+    await bucket.put(path, 'private');
+    assert.equal((await get('/' + path)).status, 404);
+  }
 });
