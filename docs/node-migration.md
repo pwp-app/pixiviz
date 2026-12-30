@@ -1,8 +1,10 @@
 # 节点迁移与旧线路下线
 
-## 预发布接入
+## 正式入口与节点
 
-首个统一节点为 `edge.pixiviz.xyz`。先在 `new.pixiviz.xyz` 验收，保留现网入口。按[发布站点配置](migration.md#发布站点配置)只替换目录中的 `services`，保留其余字段。`sites` 用于站点迁移，JinDan 镜像需单独提供 `/jdc`。
+正式站使用 `pixiviz.xyz` 和 `pixiviz.pwp.app`。两个入口共用 [SvelteKit Worker 和 D1](deployment.md#使用已有-wrangler-登录发布一体站)，各自提供同源的账号、公告、动态目录和 PWA。香港的 `edge.pixiviz.xyz` 是唯一公开数据节点。切换域名沿用 D1 目录第 2 版、原有设置和节点版本 `hk-app-tiered-1`，无需重新发布目录。
+
+核对两个入口的 `/jdc`，其中 `sites` 和 `settings.migrateFrom` 均应为空，两个站点之间不提示搬迁。以下为目录中与节点相关的字段。未来调整线路时再按[发布站点配置](migration.md#发布站点配置)增加目录版本，保留其余字段。
 
 ```json
 {
@@ -15,14 +17,14 @@
 ```
 
 - 在同一域名按路径分流。`/v1/*` 交给 API 容器，`/image/*` 交给图片容器，预览、原图和动图下载共用后者。保留路径前缀及 `Origin`、`Vary`、`Range`，避免重定向和交互式验证。已有 Apache 监听 80/443 时可反代至回环端口，无需再让 Caddy 占用这两个端口。
-- 两个服务的 `ALLOWED_ORIGINS` 先允许 `https://new.pixiviz.xyz`，切换前加入 `https://pixiviz.xyz`、`https://pixiviz.pwp.app`。允许无 Referer 的首屏请求。站点如另设 CSP，检查 `connect-src` 和 `img-src`。
+- API 和图片容器均设 `ALLOWED_ORIGINS=https://pixiviz.xyz,https://pixiviz.pwp.app`，同步调整反代上的 `Timing-Allow-Origin`。保留无 Referer 的首屏请求。站点如另设 CSP，检查 `connect-src` 和 `img-src`。
 - 扩容时使用同级的 `edge2.pixiviz.xyz`、`edge3.pixiviz.xyz`，逐台验收后将 HTTPS 来源追加到能够承接的服务列表。每台独立回源、监控和回退。同一账号的刷新凭据只交给一个[授权池](moderation.md#多账号授权池)，旧服务即使没有流量也可能定时刷新。
 
 ### 首次接入记录
 
-2026-12-29 在预发布站的 D1 发布了目录第 2 版，三个服务列表如上。第 1 版使用本站服务，回退前先确认本站的上游可用性。此次没有调整两个正式入口。
+2026-12-29 在 `new.pixiviz.xyz` 验收时向 D1 发布了目录第 2 版，三个服务列表如上。第 1 版使用本站服务，回退前先确认本站的上游可用性。
 
-香港节点使用 Cloudflare 代理和 Apache HTTPS 虚拟主机，证书由 Certbot 续签。两个 Docker 服务只发布回环端口，分别使用 `api`、`image-proxy` 构建目标。首次接入时为访客模式，未分发 Pixiv 刷新凭据或模型密钥。独立 API 将审核后的快照与推荐索引保存在自己的 SQLite 数据卷。预发布站的账号和配置仍在 Cloudflare D1，两个存储之间没有自动复制。
+香港节点使用 Cloudflare 代理和 Apache HTTPS 虚拟主机，证书由 Certbot 续签。两个 Docker 服务只发布回环端口，分别使用 `api`、`image-proxy` 构建目标。首次接入时为访客模式，未分发 Pixiv 刷新凭据或模型密钥。独立 API 将审核后的快照与推荐索引保存在自己的 SQLite 数据卷。站点的账号和配置保存在 Cloudflare D1，两个存储之间没有自动复制。
 
 ### 香港节点接管刷新
 
@@ -41,7 +43,9 @@
 
 同一节点域名变更上游或审核策略时，先确认节点已启用新策略，再用新的 `PIXIVIZ_PUBLIC_NODE_REVISION` 构建和部署 Worker，例如 `hk-app-tiered-1`。版本号限 1 至 64 个英文字母、数字、下划线或短横线，首字符须为字母或数字。新版本隔离本站的节点快照和推荐索引，撤回记录仍然有效。未设置时沿用旧缓存。回退时也应使用新版本号，避免复用旧审核结果。
 
-Worker 按公开接口的参数白名单重新构造请求，不传用户 Cookie 或授权头。返回的数据经过本站过滤、撤回检查和缓存流程，本站快照与节点源站按各自的缓存期限更新。接入同一源站只能改善浏览器直连失败的情况。源站本身故障时仍需另一个健康节点。
+Worker 按公开接口的参数白名单重新构造请求，不传用户 Cookie 或授权头。首屏渲染、同源 API 和图片转发访问节点时都使用站点的 `Origin` 和固定的 `Pixiviz` 服务端 User-Agent。跨 Cloudflare 区域的请求缺少 User-Agent 时会触发节点的防火墙规则。该标识仅用于说明请求方，不能用作授权凭据。
+
+返回的数据经过本站过滤、撤回检查和缓存流程，本站快照与节点源站按各自的缓存期限更新。接入同一源站只能改善浏览器直连失败的情况。源站本身故障时仍需另一个健康节点。
 
 ## 测速与验收
 
@@ -50,28 +54,36 @@ Worker 按公开接口的参数白名单重新构造请求，不传用户 Cookie
 运维验收还要测真实原图下载，按服务调整列表。下载异常可以只撤下该节点的 `downloads`。遇到内容拦截、审核不可用或限流时，禁止换节点绕过。节点的错误响应也要为获准站点保留跨域响应头，图片路径可同时设置 `Timing-Allow-Origin` 以便判断加载失败原因。
 
 ```sh
-npm run smoke -- --api https://edge.pixiviz.xyz
-curl --fail --silent --show-error https://new.pixiviz.xyz/jdc
+(
+  set -e
+  npm run smoke -- --api https://edge.pixiviz.xyz --id 153768621
+  for host in pixiviz.xyz pixiviz.pwp.app; do
+    curl --fail --silent --show-error "https://$host/jdc"
+    npm run smoke -- --site --api "https://$host" --id 153768621
+  done
+)
 ```
 
-1. 对每个统一节点直接运行[验收脚本](deployment.md)，核对榜单、详情、搜索、敏感词拦截、缓存和真实图片。`--split` 用于互相隔离的两个域名，`--site` 用于一体站的同源服务。
+1. 对每个统一节点直接运行[验收脚本](deployment.md#线上验收)，核对榜单、详情、搜索、敏感词拦截、缓存和真实图片。`--split` 用于互相隔离的两个域名，`--site` 用于一体站的同源服务。示例作品下架时改用其他公开的全年龄作品。
 2. 核对目录版本与三组来源。禁用 JS 验证首屏，再用浏览器自动选线和手选线路分别验证翻页、详情、原图及动图下载。对照节点访问统计与浏览器网络面板，排除同源回退掩盖故障。确认登录与同步仍走站点。
-3. 在预发布环境模拟单项超时，确认其余服务仍可用。遇到审核漏放立即停用受影响的线路，检查缓存。若首屏、跨域下载或授权刷新持续失败，暂停切换。将上一份可用配置以**更高版本**重新发布到站点和所有镜像，复核 `/jdc` 和实际请求。清空列表前先验证同源能力。
+3. 脚本不带 `Origin`。另外交替使用两个正式来源请求节点上同一条公开 API 和同一张预览图，检查 `Access-Control-Allow-Origin` 与每次请求的来源一致，`Vary` 包含 `Origin`。再带上 `Origin: https://new.pixiviz.xyz` 请求，两条路径均应返回 403。
+4. 在隔离环境模拟单项超时，确认其余服务仍可用。遇到审核漏放立即停用受影响的线路，检查缓存。若首屏、跨域下载或授权刷新持续失败，暂停切换。需要回退目录时，将上一份可用配置以**更高版本**重新发布到站点和所有镜像，复核 `/jdc` 和实际请求。清空列表前先验证同源能力。
 
-## 旧域名核对清单
+## 旧域名下线清单
 
-下表记录各版本使用过的域名，均未在本次接入时删除。已核实香港 Apache 仍配置了 `pixiviz-api-tc.pwp.link` 和 `pixiv-image-tc.pwp.link` 虚拟主机。迁移完成后再逐项核实流量、DNS、Tunnel 路由和容器映射，按下列步骤下线。
+2026-12-30 两个正式域名均已绑定同一个 Worker，旧站的 A、AAAA 和临时 Worker 路由已移除。已解除 `new.pixiviz.xyz` 自定义域名绑定，关闭 workers.dev 和版本预览。公网复核时预发布入口和以下五条旧线路均无 A 或 AAAA 应答。
 
-| 依据                                                               | 待核对域名                                                                                                                                                                                  |
-| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `a38cbab:src/config.json` 默认 API                                 | `pixiviz-api-tc.pwp.link`、`pixiviz-api-rn.pwp.link`                                                                                                                                        |
-| 同版默认图片与下载                                                 | `pixiv-image.pwp.link`                                                                                                                                                                      |
-| `3a5e8f2` 的默认图片与下载，`a38cbab:public/index.html` 仍有预连接 | `pixiv-image-tc.pwp.link`                                                                                                                                                                   |
-| 更早版本使用过，同版 HTML 仍有预连接                               | `pixiv-image-jp.pwp.link`                                                                                                                                                                   |
-| 仅作历史候选，见 `src` 和 `public/index.html` 的 Git 历史          | `pixiviz-api-hk.pwp.link`、`pixiviz-api-us.pwp.link`、`pixiv-image-cc.pwp.link`、`pixiv-image-cr.pwp.link`、`pixiv-image-lv.pwp.link`、`pixiv-image-ru.pwp.link`、`pixiv-image-us.pwp.link` |
+| 依据                                                               | 已下线的旧域名                                       |
+| ------------------------------------------------------------------ | ---------------------------------------------------- |
+| `a38cbab:src/config.json` 默认 API                                 | `pixiviz-api-tc.pwp.link`、`pixiviz-api-rn.pwp.link` |
+| 同版默认图片与下载                                                 | `pixiv-image.pwp.link`                               |
+| `3a5e8f2` 的默认图片与下载，`a38cbab:public/index.html` 仍有预连接 | `pixiv-image-tc.pwp.link`                            |
+| 更早版本使用过，同版 HTML 仍有预连接                               | `pixiv-image-jp.pwp.link`                            |
 
-1. 查旧版 `cfs.tigo.pwp.app/pixiviz-prod.json` 覆盖项、已安装 PWA 和用户手选线路。旧版使用 `/v1/detail` 和缺少 `/image` 前缀的图片路径，直接改 DNS 会破坏兼容性。仍有旧客户端时保留兼容入口并执行相同审核。
-2. 两个正式入口切换后，按主机名观察有效请求，建议至少覆盖旧版页面与 API 的 7 天缓存期。有活跃客户端就延长观察。记录每条 DNS、Tunnel 公共主机名、上游及回退配置，核对其他应用依赖。
-3. 仅在确认专用、无依赖且回退可用后，逐个停用旧路由并观察错误率。异常时恢复该条路由。确认稳定后清理对应 DNS 和专用容器，保留共享 Tunnel、连接器和数据卷。
+香港 Apache 已停用两条旧虚拟主机和对应的证书续期，保留原配置与数据卷。两个旧主机名在本机验证均返回 404。`pixiviz-api-rn` 隧道已移除公开入口，只保留 404 兜底。其他旧源站仅撤销上述公网解析。
+
+旧版 PWA 可能直接请求 `/v1/detail` 和缺少 `/image` 前缀的旧图片路径。不要把旧地址指向香港节点。仍在旧页面时关闭相关标签页或已安装的应用，再联网打开原域名以更新 `/service-worker.js`。避免清除浏览器站点数据，以保留旧账号迁移所需的本机记录。
+
+Git 历史中的其他候选域名仅供追溯，不在此次清理范围。它们包括 `pixiviz-api-hk.pwp.link`、`pixiviz-api-us.pwp.link`、`pixiv-image-cc.pwp.link`、`pixiv-image-cr.pwp.link`、`pixiv-image-lv.pwp.link`、`pixiv-image-ru.pwp.link` 和 `pixiv-image-us.pwp.link`。
 
 保留 `pixiviz.xyz`、`pixiviz.pwp.app` 站点入口和 `worker.pixland.pwp.app` 迁移服务。其他 Pixland 服务、远程配置、共享字体服务及第三方代理均不在本次下线范围。

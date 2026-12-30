@@ -50,18 +50,23 @@ test -n "$PIXIVIZ_DB_ID" && npm run build && npx cf deploy --prebuilt --dry-run 
 
 确认预检列出的 Worker 为 `pixiviz`，`DB` 指向已迁移的目标库。正式发布无新增密钥的版本使用 `npx cf deploy --prebuilt --no-provision`。也可用 `npm run deploy` 重新构建并执行同样的发布。此命令会切换线上流量。`--no-provision` 关闭 CLI 自动创建资源的行为，避免因遗漏标识而创建空库。首次上传密钥时按照下文的邮件示例发布。
 
-先在可访问的测试入口执行[线上验收](#线上验收)，确认访问 Pixiv 正常，再到 Workers 的 Domains & Routes 添加[自定义域名](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/)。Cloudflare 负责 DNS 和证书。旧域名若已有 CNAME，先安排切换窗口并保存原记录。全站所有路径交给同一个 Worker，避免 CDN 规则强制缓存 HTML、搜索、账号或配置请求。
+正式站将 `pixiviz.xyz` 和 `pixiviz.pwp.app` 的所有路径交给同一个 `pixiviz` Worker，沿用原 D1 和 `AUTH_SECRET`。在 Workers 的 Domains & Routes 核对[自定义域名](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/)。Cloudflare 负责 DNS 和证书。切换前记录原站的解析、路由和绑定，处理冲突时保留发信记录。避免 CDN 规则强制缓存 HTML、搜索、账号或配置请求。
 
-有 Pixland 存量用户时，请先完成[原域名迁移验收](migration.md#旧站上线顺序)。在新域名验证登录和同步后，再切换动态目录的首选入口。
+两个入口共用邮箱账号和同步数据。Cookie、浏览器本机记录和已安装的 PWA 按来源隔离，用户首次在另一域名使用时需重新登录。只保存在预发布域名本机的记录不会自动转到正式入口。保留 Pixland 迁移服务，按[旧站上线顺序](migration.md#旧站上线顺序)在两个正式入口分别验证旧登录状态和数据读取。
 
 ### 使用已有 Wrangler 登录发布一体站
 
 Wrangler 可直接负责 D1、发信和域名，SvelteKit 的构建仍使用同一份 `cloudflare.config.ts`。运行 `npx wrangler whoami` 确认目标账号。新环境用 `npx wrangler d1 create pixiviz --location apac` 创建数据库，已建库时直接复用原 ID。启用发信前核对发件域名和 DNS，使用 `npx wrangler email sending settings pixiviz.xyz` 确认状态。
 
 ```sh
-export PIXIVIZ_DB_ID='<生产 D1 UUID>'
-export PIXIVIZ_DOMAINS='new.pixiviz.xyz'
+export PIXIVIZ_DB_ID='<现有生产 D1 UUID>'
+export PIXIVIZ_DOMAINS='pixiviz.xyz,pixiviz.pwp.app'
 export PIXIVIZ_MAIL_FROM='noreply@pixiviz.xyz'
+export PIXIVIZ_API_STORAGE='d1'
+export PIXIVIZ_PIXIV_MODE='web'
+export PIXIVIZ_PUBLIC_NODE='https://edge.pixiviz.xyz'
+export PIXIVIZ_PUBLIC_NODE_REVISION='hk-app-tiered-1'
+export PIXIVIZ_SECRETS='PIXIV_TOKEN_POOL,PIXIV_CLIENT_ID,PIXIV_CLIENT_SECRET,PIXIV_HASH_SECRET,TOKEN_ENCRYPTION_KEY'
 npm run build:wrangler
 config=.cloudflare/output/v1/workers/default/wrangler.json
 npx wrangler d1 migrations list DB --remote -c "$config"
@@ -70,30 +75,30 @@ npx wrangler d1 migrations apply DB --remote -c "$config"
 npx wrangler deploy -c "$config" --dry-run
 ```
 
-`build:wrangler` 把适配器的产物转换为 Wrangler 配置，直接装载 JS、WASM 和静态资源。它要求明确指定数据库和自定义域名。任何构建会替换产物目录，修改绑定后需重新运行。首次发版参考下方说明生成并妥善备份生产密钥。
+`build:wrangler` 把适配器的产物转换为 Wrangler 配置，直接装载 JS、WASM 和静态资源。它要求明确指定数据库和自定义域名。任何构建会替换产物目录，修改绑定后需重新运行。已有环境保留现有密钥和可选绑定，构建前在 `PIXIVIZ_SECRETS` 中列出所用的可选密钥名称。首次搭建新环境时按[邮箱登录](#邮箱登录)准备密钥，在首次部署命令中追加 `--secrets-file .secrets/production.env`。
 
 ```sh
-npx wrangler deploy -c "$config" --secrets-file .secrets/production.env
-npm run smoke -- --site --api https://new.pixiviz.xyz
+# 核对目标 Worker 的密钥名称，再发布到两个正式入口
+npx wrangler secret list -c "$config"
+npx wrangler deploy -c "$config"
 ```
 
 - `PIXIVIZ_DOMAINS` 以逗号分隔完整域名，不含协议、路径或通配符。配置后关闭 workers.dev 与版本预览 URL。每次发布都要列出该 Worker 应继续承载的全部域名。
-- 已接管 [Pixiv 授权池](moderation.md#多账号授权池) 时，在后续构建中保留 `PIXIVIZ_SECRETS=PIXIV_TOKEN_POOL,PIXIV_CLIENT_ID,PIXIV_CLIENT_SECRET,PIXIV_HASH_SECRET,TOKEN_ENCRYPTION_KEY`，有其他可选密钥时追加名称。用 `npx wrangler secret list -c "$config"` 核对绑定。常规更新使用 `npx wrangler deploy -c "$config"`，无需重新提交旧凭据。不要用旧的本地授权快照覆盖已接管刷新的 D1。
-- 预发布阶段只绑定 `new.pixiviz.xyz`。初始目录使用 [directory.integrated.json](../deploy/directory.integrated.json)，按[发布站点配置](migration.md#发布站点配置)生成高于现有版本的 SQL。核对 `/jdc` 返回实际版本，三个 services 列表均为空时使用本站。
-- 切换前在新站实际验证榜单、详情、图片、搜索、离线打开、邮件和账号同步。检查原站的 DNS 冲突、回退记录与旧账号迁移。确认后才把 `pixiviz.xyz` 和 `pixiviz.pwp.app` 加入受管域名列表，验证完再调整目录。若两个入口长期并行且不希望显示迁移提示，保留空 `sites`。
-- 旧站和已安装的旧 PWA 可能直接请求 `pwp.link` 节点。先核实依赖、旧账号轮换进程与实际流量，再停旧节点。旧版图片路径缺少 `/image` 前缀，直接更换 DNS 不能兼容。
+- 香港 API 独占 [Pixiv 授权池](moderation.md#多账号授权池)的刷新。Worker 保持 `web` 模式，公开请求使用 `edge.pixiviz.xyz`。常规发布无需上传密钥，禁止用旧快照恢复授权或启动第二个刷新进程。
+- 域名切换沿用 D1 目录第 2 版和节点版本 `hk-app-tiered-1`。确认两个入口的 `/jdc` 均只列出[香港节点](node-migration.md#正式入口与节点)，`sites` 和 `settings.migrateFrom` 均为空。不要用空服务列表的一体版模板覆盖现有配置。
+- 完成[线上验收](#线上验收)及[节点验收](node-migration.md#测速与验收)，核对首屏、图片下载、离线打开、邮件和账号同步。避免重新绑定[已下线的旧域名](node-migration.md#旧域名下线清单)。
 
 ### 接入 GitHub 与 Workers Builds
 
 仓库中的 `Verify` 工作流只执行检查。需要随生产分支自动发布时，先完成首次数据库迁移和密钥配置，再将仓库连接到 [Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/)。在控制台显式填写下列设置，避免默认的 Wrangler 部署命令重复构建或找错入口。
 
-| 设置                          | 值                                                                                                               |
-| ----------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| Worker 名称、生产分支、根目录 | `pixiviz`、`master`、仓库根目录                                                                                  |
-| Build command                 | `test -n "$PIXIVIZ_DB_ID" && npm run build`                                                                      |
-| Deploy command                | `npx cf deploy --prebuilt --no-provision`                                                                        |
-| 构建变量                      | `PIXIVIZ_DB_ID` 及本次使用的 `PIXIVIZ_DOMAINS`、`PIXIVIZ_MAIL_FROM`、`PIXIVIZ_API_STORAGE`、`PIXIVIZ_SECRETS` 等 |
-| 运行时密钥                    | 在目标 Worker 管理 `AUTH_SECRET` 和其他密钥。`PIXIVIZ_SECRETS` 只填名称                                          |
+| 设置                          | 值                                                                                                              |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| Worker 名称、生产分支、根目录 | `pixiviz`、`master`、仓库根目录                                                                                 |
+| Build command                 | `test -n "$PIXIVIZ_DB_ID" && npm run build`                                                                     |
+| Deploy command                | `npx cf deploy --prebuilt --no-provision`                                                                       |
+| 构建变量                      | 沿用上方 Wrangler 示例中的生产配置，包括两个域名、节点来源、节点版本和 `web` 模式，以及所需的 `PIXIVIZ_SECRETS` |
+| 运行时密钥                    | 在目标 Worker 管理 `AUTH_SECRET` 和其他密钥。`PIXIVIZ_SECRETS` 只填名称                                         |
 
 后续涉及表结构变更时，先在隔离环境验证新旧版本对迁移的兼容性，再对生产库应用迁移。上述构建命令不会自动执行数据库迁移。预览分支单独使用测试库、存储桶和测试密钥，尚未隔离时可先关闭分支预览。
 
@@ -220,8 +225,9 @@ npm run test:cloudflare
 `GET /v1/ping` 和 `GET /image/health` 可以确认服务在运行。进一步验收时按实际部署拓扑选择以下一条命令。检查使用公开访客请求，不携带账号 Cookie，也不会发送邮件。可能产生上游请求、缓存写入及模型费用。
 
 ```sh
-# 一体版，额外检查公告表、动态目录、PWA 和管理页匿名访问限制
-npm run smoke -- --api https://gallery.example.org --site
+# 一体版检查首页服务端渲染、公告表、动态目录、PWA 和管理页匿名访问限制
+# 显式指定作品 ID 时还会核对详情页首屏及规范网址
+npm run smoke -- --api https://gallery.example.org --site --id 153768621
 
 # 同一域名下的独立 API 和图片代理，例如 Caddy
 npm run smoke -- --api https://services.example.org
