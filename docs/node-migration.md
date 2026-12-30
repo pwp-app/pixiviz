@@ -43,15 +43,17 @@
 
 ### 两个节点的审核限额
 
-香港和 RackNerd 的 API 使用相同的审核配置。每个节点按 UTC 自然日独立计数，每天最多预留 400 次免费调用。两个节点共用 OpenRouter 项目，提供方仍可能提前限流。调整上限不会清空已有计数。
+香港和 RackNerd 共用 OpenRouter 项目的免费额度。2026-12-30 核对的上限为每天 1,000 次，两个节点各分配 500 次，按 UTC 自然日独立计数。每次作品审核请求可包含最多 40 条记录。调整上限不会清空已有计数。
 
 ```dotenv
 DECISION_MODE=tiered
 DECISION_SAMPLE=0.02
-DECISION_DAILY_LIMIT=400
-DECISION_FREE_DAILY_LIMIT=400
+DECISION_DAILY_LIMIT=500
+DECISION_FREE_DAILY_LIMIT=500
 DECISION_PAID_DAILY_LIMIT=0
 ```
+
+调整节点数或额度前，通过 [OpenRouter 的限额接口](https://openrouter.ai/docs/api_reference/limits)核对 `GET /api/v1/key` 返回的 `data.free_model_daily_requests`，只记录 `limit`、`used` 和 `remaining`。各节点的本地预留量之和应控制在共享额度内。上游还限制每分钟 20 次请求，其他调用和[失败的尝试](https://openrouter.ai/collections/free-models)也可能消耗额度。判断剩余量时以上游为准。
 
 普通搜索的基础抽检率为 2%，风险升高时提高抽检率。免费额度耗尽后，必检请求返回 503 和 `moderation_budget`。其余请求保留本地过滤，仅经本地审核的结果不写入快照或推荐索引。
 
