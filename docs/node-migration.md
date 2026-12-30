@@ -31,7 +31,6 @@
 2026-12-30 在预发布环境将香港节点从访客模式切到 `PIXIV_MODE=app`。香港 API 是该账号唯一的刷新方。保留 API 的持久数据卷、原始授权池和配套加密密钥，三者需配套恢复。Cloudflare Worker 的 `PIXIVIZ_PIXIV_MODE=web` 禁止本站发起刷新，`PIXIVIZ_PUBLIC_NODE=https://edge.pixiviz.xyz` 与 `PIXIVIZ_PUBLIC_NODE_REVISION=hk-app-tiered-1` 同时设置。再次部署时保留这些配置。旧 Worker 的授权记录在交接后可能已经失效，不能用于恢复刷新。
 
 - 私有端口以 `API_STORAGE=off` 验证未缓存的 App 请求，确认 `X-Pixiviz-Source` 为 `app`、`X-Pixiviz-Cache` 为 `off`。随后在同一数据卷上启用 SQLite 快照，验证详情首次写入、再次命中、原图分段下载与拒绝路径，再切换反代。图片代理仅通过私网核对已撤回作品，无需挂载 API 密钥或数据库。
-- API 的 `DECISION_MODE=tiered` 优先使用免费决策模型。本站点每日总请求上限 600 次，付费上限 10 次，仅用于免费额度耗尽后的必检搜索。统计实际调用时需分别核对配额预留与上游账单。
 - 反代只在此虚拟主机上信任来自 [Cloudflare 官方网段](https://www.cloudflare.com/ips/)的访客地址头，删除外来转发链后由 Apache 重建。网段变更后更新信任列表，检查 Apache 配置并平滑重载。
 - 访客容器已停用，保留回退配置。回退前核对新撤回记录和审核策略，切换时更换 Worker 的节点版本。回退仅改变公开服务，不会把刷新职责交还给旧实例。
 
@@ -41,7 +40,20 @@
 
 - `edge2.pixiviz.xyz` 通过代理 CNAME 接入原有的 `pixiviz-api-rn` 隧道。只有 `/v1/` 和 `/image/` 转发到 `http://pixiviz-rn-gateway:8080`，其余路径返回 404。内部 Caddy 在 `pixiviz-server_default` 网络中接收连接，重建访客地址头。旧 API 保持停止，清理旧容器时保留连接器和该网络。
 - 两台机器分别刷新各自的 Pixiv 账号，SQLite 数据卷、初始授权和加密密钥按节点配套保管。图片容器只通过内部端口检查撤回状态，不挂载数据库或密钥。两个节点的快照、撤回记录和风控计数分别维护。
-- RackNerd 使用 `DECISION_MODE=tiered`，每日总上限和免费上限均为 400，`DECISION_PAID_DAILY_LIMIT=0`。免费池用尽时必检返回 503，非必检结果仅通过本地过滤时禁止写入快照和推荐。两台机器共用 OpenRouter 项目，提供方仍可能提前限流。
+
+### 两个节点的审核限额
+
+香港和 RackNerd 的 API 使用相同的审核配置。每个节点按 UTC 自然日独立计数，每天最多预留 400 次免费调用。两个节点共用 OpenRouter 项目，提供方仍可能提前限流。调整上限不会清空已有计数。
+
+```dotenv
+DECISION_MODE=tiered
+DECISION_SAMPLE=0.02
+DECISION_DAILY_LIMIT=400
+DECISION_FREE_DAILY_LIMIT=400
+DECISION_PAID_DAILY_LIMIT=0
+```
+
+普通搜索的基础抽检率为 2%，风险升高时提高抽检率。免费额度耗尽后，必检请求返回 503 和 `moderation_budget`。其余请求保留本地过滤，仅经本地审核的结果不写入快照或推荐索引。
 
 ### 本站兜底
 
