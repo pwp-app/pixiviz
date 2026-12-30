@@ -71,7 +71,6 @@ export type Card = {
   subtitle: string;
   icon: keyof typeof icons;
   section?: string;
-  count?: number;
   note?: string;
   preview?: { bytes: Uint8Array; ratio: number };
 };
@@ -187,18 +186,8 @@ export async function renderCard(card: Card) {
         fontSize: section ? 34 : 31,
         fontWeight: 500,
         color: '#575561',
-        maxWidth: card.count ? 280 : section ? 444 : 492,
+        maxWidth: section ? 444 : 492,
       }),
-      ...(card.count
-        ? [
-            text('·  ' + card.count + ' 件作品', {
-              fontSize: 25,
-              color: '#777481',
-              fontWeight: 500,
-              ...single,
-            }),
-          ]
-        : []),
     ),
   );
   const footer = box(

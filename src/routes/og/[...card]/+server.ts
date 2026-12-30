@@ -108,14 +108,17 @@ async function contentCard(request: typeof fetch, source: Source): Promise<Card 
     const { user, profile: details } = profile.value;
     const work = works?.value?.illusts.find((item) => item.user.id === user.id);
     const count = (details.total_illusts || 0) + (details.total_manga || 0);
+    const title = work && printable(shareText(work.title), '');
+    const credit = title
+      ? '《' + snippet(title, count ? 8 : 14) + '》'
+      : work
+        ? '作品 ID  ' + work.id
+        : '画师 ID  ' + user.id;
     return {
       section: '画师主页',
       title: snippet(printable(shareText(user.name), '画师 ' + user.id), 36),
       subtitle: shareText(user.account) ? '@' + user.account : 'ID ' + user.id,
-      count,
-      note: work
-        ? '《' + snippet(printable(shareText(work.title), '作品 #' + work.id), 14) + '》'
-        : '画师 ID  ' + user.id,
+      note: count ? count + ' 件作品  /  ' + credit : credit,
       icon: 'User',
       preview: work && (await preview(work)),
     };
