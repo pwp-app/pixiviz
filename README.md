@@ -1,6 +1,8 @@
 <p align="center">
-  <a href="https://pixiviz.xyz/"><img src="docs/pixiviz.svg" width="100%" alt="Pixiviz · 插画浏览与收藏" /></a>
+  <a href="https://pixiviz.xyz/"><img src="static/icons/android-chrome-512x512.png" width="100" alt="Pixiviz" /></a>
 </p>
+
+<h1 align="center">Pixiviz</h1>
 
 <p align="center">
   <strong>从一幅喜欢的画，发现画师和更多作品。</strong>
