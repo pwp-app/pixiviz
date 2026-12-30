@@ -41,21 +41,27 @@
 - `edge2.pixiviz.xyz` 通过代理 CNAME 接入原有的 `pixiviz-api-rn` 隧道。只有 `/v1/` 和 `/image/` 转发到 `http://pixiviz-rn-gateway:8080`，其余路径返回 404。内部 Caddy 在 `pixiviz-server_default` 网络中接收连接，重建访客地址头。旧 API 保持停止，清理旧容器时保留连接器和该网络。
 - 两台机器分别刷新各自的 Pixiv 账号，SQLite 数据卷、初始授权和加密密钥按节点配套保管。图片容器只通过内部端口检查撤回状态，不挂载数据库或密钥。两个节点的快照、撤回记录和风控计数分别维护。
 
-### 两个节点的审核限额
+### 香港和 RackNerd 的共享审核预算
 
-香港和 RackNerd 共用 OpenRouter 项目的免费额度。2026-12-30 核对的上限为每天 1,000 次，两个节点各分配 500 次，按 UTC 自然日独立计数。每次作品审核请求可包含最多 40 条记录。调整上限不会清空已有计数。
+两个 API 指向同一个审核 Worker。它只接受经项目密钥签名的短时请求，使用同一个名为 `pixiviz` 的 SQLite Durable Object 管理预算。图片代理无需密钥。API 只发送脱敏后的审核内容，不发送访客 IP、原始身份信息或 OpenRouter 密钥。账本仅保存计数、时间、金额和短期去重用的随机请求 ID。
 
 ```dotenv
 DECISION_MODE=tiered
+DECISION_POOL_URL=https://pixiviz-review.pwp.workers.dev
 DECISION_SAMPLE=0.02
 DECISION_DAILY_LIMIT=500
 DECISION_FREE_DAILY_LIMIT=500
 DECISION_PAID_DAILY_LIMIT=0
 ```
 
-调整节点数或额度前，通过 [OpenRouter 的限额接口](https://openrouter.ai/docs/api_reference/limits)核对 `GET /api/v1/key` 返回的 `data.free_model_daily_requests`，只记录 `limit`、`used` 和 `remaining`。各节点的本地预留量之和应控制在共享额度内。上游还限制每分钟 20 次请求，其他调用和[失败的尝试](https://openrouter.ai/collections/free-models)也可能消耗额度。判断剩余量时以上游为准。
+启用 `DECISION_POOL_URL` 后，节点只走共享审核路径。本地三项调用次数上限只用于撤销共享配置后的独立模式。共享服务故障时不会改走本地付费模型。
 
-普通搜索的基础抽检率为 2%，风险升高时提高抽检率。免费额度耗尽后，必检请求返回 503 和 `moderation_budget`。其余请求保留本地过滤，仅经本地审核的结果不写入快照或推荐索引。
+- 每个 UTC 自然日从 [OpenRouter 的限额接口](https://openrouter.ai/docs/api_reference/limits)读取 `free_model_daily_requests.remaining`，并定期向下校准。各节点按需求共用余额，合计每滚动分钟最多发出 20 次免费请求。仅在免费配额不足时考虑付费。账号限制、安全拒绝和身份验证失败不会触发付费重试。
+- 普通搜索基础抽检率为 2%，风险升高时提高抽检率。免费池不足时，已抽中的搜索和必检搜索优先使用 [Decider v1.2](https://openrouter.ai/perplexity/pplx-decider-v1.2)，作品批次按 20% 抽检，每批最多 40 条。强制零数据保留和禁止数据收集，禁用备用模型。没有完成必检的搜索返回 503。仅本地审核的作品结果不进入快照或推荐索引。
+- 费用按 UTC 自然月累计，项目预算为 5 美元。共享账本使用 4.70 美元月限额、0.15 美元日限额，常规抽检最多使用各限额的 80%。余量留给必检、计费精度和延迟。模型输入单价最高每百万 token 0.02 美元，输出和单次固定费用为零。每笔先按整个上下文预留 5,243 微美元，收到 `usage.cost` 后向上取整至微美元结算。超时和缺失账单保留预留额，异常超价冻结当月付费。最后一分钟暂停付费以减少跨日结算。
+- 账本还参考项目密钥的 `usage_monthly`。其他项目可以共享账号的免费池，付费应使用各自的项目密钥。账本只能约束经此服务发出的请求。建议同时给 Pixiviz 专用密钥设置 5 美元的每月上限。
+
+使用 `wrangler deploy -c deploy/wrangler.review.jsonc --secrets-file .secrets/openrouter.env` 首次部署，文件仅含 `OPENROUTER_API_KEY`，与各 API 的项目密钥一致。后续部署保留原绑定、对象名称和迁移历史。禁止并行建立第二个生产账本。先用合成搜索词验证签名请求能得到判定，再逐台替换 API。可用 `pooledDecisions` 签名发送 `{"kind":"usage"}` 检查当月和当日微美元计数及免费余额。回退时移除两台 API 的 `DECISION_POOL_URL`，保留本地付费次数为零，并保留原账本。
 
 ### 本站兜底
 

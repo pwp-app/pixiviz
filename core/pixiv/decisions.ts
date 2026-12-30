@@ -6,10 +6,12 @@ import { remember } from '../safety/media';
 import type { Credentials } from './token';
 import type { Result } from './upstream';
 import { pauseFree, reserve } from './review-budget';
+import { pooledDecisions } from './shared-review';
 import { mandatoryReview } from './mandatory-review';
 
 export interface DecisionEnv extends Credentials {
   OPENROUTER_API_KEY?: string;
+  DECISION_POOL_URL?: string;
   DECISION_MODE?: string;
   DECISION_MODEL?: string;
   DECISION_SAMPLE?: string;
@@ -32,6 +34,7 @@ const number = (s: string | undefined, fallback: number) =>
 function enabled(env: DecisionEnv) {
   const mode = env.DECISION_MODE || 'auto';
   if (mode === 'off') return false;
+  if (env.DECISION_POOL_URL && (!env.OPENROUTER_API_KEY || mode !== 'tiered')) throw unavailable();
   if (mode !== 'auto' && mode !== 'required' && mode !== 'tiered') throw unavailable();
   if (!env.OPENROUTER_API_KEY && mode !== 'auto') throw unavailable();
   return !!env.OPENROUTER_API_KEY;
@@ -39,9 +42,13 @@ function enabled(env: DecisionEnv) {
 
 export function decisionPolicy(env: DecisionEnv) {
   if (!enabled(env)) return 'local-1';
-  return tiered(env)
-    ? 'tiered-1:' + freeFlash + ':' + freeFull
-    : 'decisions-1:' + (env.DECISION_MODEL || freeFull);
+  const prefix = env.DECISION_POOL_URL ? 'shared-1:' : '';
+  return (
+    prefix +
+    (tiered(env)
+      ? 'tiered-1:' + freeFlash + ':' + freeFull
+      : 'decisions-1:' + (env.DECISION_MODEL || freeFull))
+  );
 }
 
 function redact(text: string, limit: number) {
@@ -77,24 +84,38 @@ async function decisions(env: DecisionEnv, records: Evidence[], review: Review) 
       ]),
     );
     try {
-      const available = await reserve(env, usePool ? 'free' : 'custom');
-      if (!available) break;
-      const response = await (env.request ?? fetch)('https://openrouter.ai/api/v1/decisions', {
-        method: 'POST',
-        credentials: 'omit',
-        redirect: 'manual',
-        signal: AbortSignal.timeout(5500),
-        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + env.OPENROUTER_API_KEY },
-        body: JSON.stringify({
-          model,
-          state: { items },
-          questions,
-          provider: { data_collection: 'deny', zdr: true },
-        }),
-      });
-      if (response.status === 429 && usePool) {
-        await pauseFree(env, response);
-        break;
+      let response: Response;
+      if (env.DECISION_POOL_URL) {
+        response = await pooledDecisions(
+          env.DECISION_POOL_URL,
+          env.OPENROUTER_API_KEY!,
+          JSON.stringify({ kind: review, items, questions }),
+          env.request ?? fetch,
+        );
+        if (response.status === 204) {
+          if (mandatory) throw new Failure(503, 'moderation_budget', 60);
+          break;
+        }
+      } else {
+        const available = await reserve(env, usePool ? 'free' : 'custom');
+        if (!available) break;
+        response = await (env.request ?? fetch)('https://openrouter.ai/api/v1/decisions', {
+          method: 'POST',
+          credentials: 'omit',
+          redirect: 'manual',
+          signal: AbortSignal.timeout(5500),
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + env.OPENROUTER_API_KEY },
+          body: JSON.stringify({
+            model,
+            state: { items },
+            questions,
+            provider: { data_collection: 'deny', zdr: true },
+          }),
+        });
+        if (response.status === 429 && usePool) {
+          await pauseFree(env, response);
+          break;
+        }
       }
       if (!response.ok) {
         void response.body?.cancel();
@@ -119,6 +140,8 @@ async function decisions(env: DecisionEnv, records: Evidence[], review: Review) 
         outcomes.push(answer.noul);
       }
     } catch (error) {
+      // Shared mode has no direct provider fallback, even when a legacy paid limit exists.
+      if (env.DECISION_POOL_URL && !mandatory) break;
       if (error instanceof Failure && error.code === 'moderation_budget') {
         if (usePool && !mandatory) break;
         throw error;
@@ -127,6 +150,7 @@ async function decisions(env: DecisionEnv, records: Evidence[], review: Review) 
     }
   }
   if (mandatory && outcomes.length === 0) {
+    if (env.DECISION_POOL_URL) throw unavailable();
     return [await mandatoryReview(env, records[0].title, review === 'high')];
   }
   return outcomes;
