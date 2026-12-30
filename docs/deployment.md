@@ -124,21 +124,22 @@ test -n "$PIXIVIZ_DB_ID" && npm run build && npx cf deploy --prebuilt --dry-run 
 
 非敏感选项由 `PIXIVIZ_` 前缀的构建环境变量传入。例如 `PIXIVIZ_PIXIV_MODE=web` 生成 `PIXIV_MODE` 绑定。修改后重新构建。各独立服务与本机 `.dev.vars` 使用不带前缀的运行时名称。
 
-| 运行时名称                                                                   | 说明                                                                                                                                            |
-| ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| `API_STORAGE`                                                                | 默认 `d1`。`off` 关闭快照、推荐和作品归档。`r2` 为完整 Worker 增加私有 `ARCHIVE` 桶 `pixiviz-api`，保留 D1 推荐索引。参见[费用比较](storage.md) |
-| `API_SNAPSHOT_DAILY_LIMIT`                                                   | Worker 默认 `auto`，也可指定非负整数，0 暂停写入。参见[日限额](storage.md#先控制写入)                                                           |
-| `ARTWORK_DAILY_LIMIT`                                                        | 仅启用作品库时生效。Worker 默认 `auto`，每日 50,000 次作品写入或续期，0 暂停新增和合包，保留读取和撤回                                          |
-| `IMAGE_CACHE_MAX_BYTES`、`IMAGE_TRANSFORM`、`IMAGE_CDN_VARY`                 | 首项调节 LRU。后两项仅限 Docker，控制本地转码及直连节点 CDN 的格式区分，参见[图片代理调节](#图片代理调节)                                       |
-| `RECOMMENDATIONS`                                                            | `off` 停用推荐及本地画师搜索，仍可保留 API 快照                                                                                                 |
-| `PIXIV_MODE`、`PIXIV_USER_AGENT`                                             | 默认为 `auto`。授权来源与可用性见 [API 说明](moderation.md)                                                                                     |
-| `DECISION_MODE`、`DECISION_MODEL`、`DECISION_SAMPLE`、`DECISION_DAILY_LIMIT` | [OpenRouter 审核](moderation.md#openrouter)开关、指定模型、低风险抽样比例和每日调用总上限                                                       |
-| `DECISION_FREE_DAILY_LIMIT`、`DECISION_PAID_DAILY_LIMIT`                     | 分级模式的免费与付费请求上限，付费默认为 0                                                                                                      |
-| `SEARCH_DISABLED`                                                            | `1` 暂停作品搜索、画师搜索和联想                                                                                                                |
-| `ALLOWED_ORIGINS`                                                            | API 和图片的浏览器跨域策略，默认 `*`，可配置逗号分隔的完整站点来源。生产建议显式指定站点                                                        |
-| `JINDAN_MIRRORS`                                                             | 已授权的 HTTPS 配置镜像来源，以逗号分隔                                                                                                         |
-| `PUBLIC_DIRECTORY`                                                           | D1 无活动版本时采用的公开 JSON，优先用 `/jdc` 动态发布                                                                                          |
-| `SPONSOR_API`                                                                | 可选的 HTTPS 发电服务根路径，兼容 `/current` 和 `/allSponsors`。还需在目录里打开 `settings.sponsor`                                             |
+| 运行时名称                                                                   | 说明                                                                                                                                                        |
+| ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `API_STORAGE`                                                                | 默认 `d1`。`off` 关闭快照、推荐和作品归档。`r2` 为完整 Worker 增加私有 `ARCHIVE` 桶 `pixiviz-api`，保留 D1 推荐索引。参见[费用比较](storage.md)             |
+| `API_SNAPSHOT_DAILY_LIMIT`                                                   | Worker 默认 `auto`，也可指定非负整数，0 暂停写入。参见[日限额](storage.md#先控制写入)                                                                       |
+| `ARTWORK_DAILY_LIMIT`                                                        | 仅启用作品库时生效。Worker 默认 `auto`，每日 50,000 次作品写入或续期，0 暂停新增和合包，保留读取和撤回                                                      |
+| `IMAGE_CACHE_MAX_BYTES`、`IMAGE_TRANSFORM`、`IMAGE_CDN_VARY`                 | 首项调节 LRU。后两项仅限 Docker，控制本地转码及直连节点 CDN 的格式区分，参见[图片代理调节](#图片代理调节)                                                   |
+| `RECOMMENDATIONS`                                                            | `off` 停用推荐及本地画师搜索，仍可保留 API 快照                                                                                                             |
+| `PIXIV_MODE`、`PIXIV_USER_AGENT`                                             | 默认为 `auto`。授权来源与可用性见 [API 说明](moderation.md)                                                                                                 |
+| `DECISION_MODE`、`DECISION_MODEL`、`DECISION_SAMPLE`、`DECISION_DAILY_LIMIT` | [OpenRouter 审核](moderation.md#openrouter)开关、指定模型、低风险抽样比例和每日调用总上限                                                                   |
+| `DECISION_FREE_DAILY_LIMIT`、`DECISION_PAID_DAILY_LIMIT`                     | 分级模式的免费与付费请求上限，付费默认为 0                                                                                                                  |
+| `SEARCH_DISABLED`                                                            | `1` 暂停作品搜索、画师搜索和联想                                                                                                                            |
+| `ALLOWED_ORIGINS`                                                            | API 和图片的允许来源列表，配置 `PIXIVIZ_DOMAINS` 时一体站自动取所有站点域名，独立节点需显式指定完整站点来源；启用具体来源后同时拦截缺失来源头或跨站盗链请求 |
+| `NODE_AUTH_SECRET`、`PROBE_KEY`                                              | 可选服务端密钥。前者给一体站回源独立节点附加 HMAC 签名；后者供 `npm run smoke -- --probe-key` 命令行巡检放行                                                |
+| `JINDAN_MIRRORS`                                                             | 已授权的 HTTPS 配置镜像来源，以逗号分隔                                                                                                                     |
+| `PUBLIC_DIRECTORY`                                                           | D1 无活动版本时采用的公开 JSON，优先用 `/jdc` 动态发布                                                                                                      |
+| `SPONSOR_API`                                                                | 可选的 HTTPS 发电服务根路径，兼容 `/current` 和 `/allSponsors`。还需在目录里打开 `settings.sponsor`                                                         |
 
 敏感选项的**名称**填入 `PIXIVIZ_SECRETS`，内容经平台密钥管理或部署时 `--secrets-file` 提供。发信启用时 `AUTH_SECRET` 已自动声明。例如要启用模型和隔离风险计数，先设置 `PIXIVIZ_SECRETS=OPENROUTER_API_KEY,RISK_HASH_KEY`，再重新构建和上传对应生产密钥。不要将任何秘密写入公开配置、源文件或客户端环境。
 
@@ -268,6 +269,7 @@ npm run test:cloudflare
 
 ```sh
 # 一体版检查首页服务端渲染、公告表、动态目录、PWA 和管理页匿名访问限制
+# 生产启用来源限制后，通过 PIXIVIZ_PROBE_KEY 或 --probe-key 传入配置的 PROBE_KEY
 # 显式指定作品 ID 时还会核对详情页首屏及规范网址
 npm run smoke -- --api https://gallery.example.org --site --id 153768621
 

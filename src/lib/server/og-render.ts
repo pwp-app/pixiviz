@@ -83,12 +83,22 @@ const box = (style: Style, ...children: Node[]): Node => ({
   children,
 });
 const text = (text: string, style: Style): Node => ({ type: 'text', text, style });
-const symbol = (icon: Card['icon'], size: number, color = rose): Node => ({
-  type: 'image',
-  src: new TextEncoder().encode(render(icons[icon], { props: { size, color, strokeWidth: 1.8 } }).body),
-  width: size,
-  height: size,
-});
+const iconCache = new Map<string, Uint8Array>();
+const encoder = new TextEncoder();
+const symbol = (icon: Card['icon'], size: number, color = rose): Node => {
+  const key = icon + ':' + size + ':' + color;
+  let src = iconCache.get(key);
+  if (!src) {
+    src = encoder.encode(render(icons[icon], { props: { size, color, strokeWidth: 1.8 } }).body);
+    iconCache.set(key, src);
+  }
+  return {
+    type: 'image',
+    src,
+    width: size,
+    height: size,
+  };
+};
 const row = { alignItems: 'center' } as const;
 const single = { overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' } as const;
 
@@ -229,6 +239,5 @@ export async function renderCard(card: Card) {
     format: 'png',
     lang: 'zh-CN',
     fonts,
-    loadFallbacks: () => [],
   });
 }

@@ -32,52 +32,28 @@ export function problem(error: unknown) {
   return Response.json({ error: code, sensitive: code === 'filtered' || undefined }, { status, headers });
 }
 
-export interface ReadOptions {
+const verifiedResponse = Symbol('pixiviz.verified');
+
+export function markInternalResponse<T extends Response>(response: T): T {
+  Object.defineProperty(response, verifiedResponse, { value: true, configurable: true });
+  return response;
+}
+
+export function isInternalResponse(response: Response) {
+  return (response as unknown as Record<symbol, unknown>)[verifiedResponse] === true;
+}
+
+export interface GuardOptions {
   ALLOWED_ORIGINS?: string;
+  NODE_AUTH_SECRET?: string;
+  PROBE_KEY?: string;
+}
+
+export interface ReadOptions extends GuardOptions {
   request?: typeof fetch;
   mediaVerdict?: (id: number, path: string) => Promise<boolean | 'local-only' | undefined>;
   onDeny?: (id: number) => Promise<void> | void;
-}
-
-export async function readOnly(request: Request, env: ReadOptions, handler: (url: URL) => Promise<Response>) {
-  const url = new URL(request.url);
-  const origin = request.headers.get('origin');
-  const allowed = (env.ALLOWED_ORIGINS || '*').split(',').map((s) => s.trim());
-  if (origin && origin !== url.origin && !allowed.includes('*') && !allowed.includes(origin)) {
-    return problem(new Failure(403, 'origin_denied'));
-  }
-  let response: Response;
-  try {
-    if (request.method === 'OPTIONS') {
-      response = new Response(null, {
-        status: 204,
-        headers: {
-          'access-control-allow-methods': 'GET, HEAD, OPTIONS',
-          'access-control-allow-headers': 'Range, If-None-Match, If-Modified-Since',
-          'access-control-max-age': '86400',
-        },
-      });
-    } else if (request.method === 'GET' || request.method === 'HEAD') {
-      response = await handler(url);
-    } else {
-      response = problem(new Failure(405, 'method_not_allowed'));
-      response.headers.set('allow', 'GET, HEAD, OPTIONS');
-    }
-  } catch (error) {
-    response = problem(error);
-  }
-  if (allowed.includes('*')) response.headers.set('access-control-allow-origin', '*');
-  else {
-    response.headers.append('vary', 'Origin');
-    if (origin) response.headers.set('access-control-allow-origin', origin);
-  }
-  response.headers.set(
-    'access-control-expose-headers',
-    'X-Pixiviz-Source, X-Pixiviz-Cache, X-Pixiviz-Edge, X-Pixiviz-Review, Retry-After, Content-Range, ETag',
-  );
-  response.headers.set('x-content-type-options', 'nosniff');
-  if (request.method === 'HEAD') return new Response(null, response);
-  return response;
+  client?: string;
 }
 
 export async function limitedText(input: Request | Response, max: number) {

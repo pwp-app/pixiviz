@@ -133,7 +133,9 @@ for (const target of ['site', 'api', 'image'] as const) {
                 }
                 if (url.hostname === 'www.pixiv.net' && path.startsWith('/ajax/illust/')) {
                   const id = Number(path.split('/').pop());
-                  return EdgeResponse.json({ body: { ...art(id), x_restrict: id === safe ? 0 : 1 } });
+                  return EdgeResponse.json({
+                    body: { ...art(id), x_restrict: id === safe || id === 77005 ? 0 : 1 },
+                  });
                 }
                 if (url.hostname === 'i.pximg.net' && path === master(safe).replace('.jpg', '.png')) {
                   return new EdgeResponse(icon, {
@@ -323,10 +325,23 @@ for (const target of ['site', 'api', 'image'] as const) {
           assert.deepEqual([width, height, format], [1200, 630, 'png']);
           return bytes;
         };
+        await get('/boot', 403);
+        assert.equal(
+          (await runtime.dispatchFetch(origin + '/boot', { headers: { 'x-pixiviz': '1' } })).status,
+          200,
+        );
         const artwork = await card('pic/' + safe);
         assert.ok(outbound.includes(jpegPath));
+        assert.ok((await card('pic/' + safe)).equals(artwork));
         const fallback = await card('artwork');
         assert.ok(!artwork.equals(fallback));
+        const temporary = 77005;
+        assert.ok(!(await card('pic/' + temporary)).equals(fallback));
+        await db
+          .prepare('INSERT INTO art_withdrawals(id,checked) VALUES (?,unixepoch())')
+          .bind(temporary)
+          .run();
+        assert.ok((await card('pic/' + temporary)).equals(fallback));
         const home = await card('home/day/' + safe);
         const artist = await card('artist/' + art(safe).user.id);
         assert.ok(!home.equals(artwork));
@@ -767,4 +782,109 @@ test('JinDan mirrors only valid snapshots and immutable code in local workerd', 
     await bucket.put(path, 'private');
     assert.equal((await get('/' + path)).status, 404);
   }
+  for (const ua of ['Go-http-client/1.1', 'python-requests/2.32.0', 'Java/21', 'sqlmap/1.8']) {
+    assert.equal(
+      (await runtime.dispatchFetch(origin + '/jdc', { headers: { 'user-agent': ua } })).status,
+      403,
+    );
+  }
+  assert.equal((await get('/.env')).status, 403);
+});
+
+test('workerd enforces ALLOWED_ORIGINS, Fetch Metadata, NODE_AUTH_SECRET and PROBE_KEY while keeping SSR intact', async (t) => {
+  const edge = 'https://edge.example.org';
+  const nodeSecret = randomBytes(24).toString('hex');
+  const probeKey = randomBytes(24).toString('hex');
+  const config = site();
+  config.env = {
+    ASSETS: config.env!.ASSETS,
+    DB: { type: 'd1', name: 'guard-workerd' },
+    API_STORAGE: { type: 'text', value: 'd1' },
+    DECISION_MODE: { type: 'text', value: 'off' },
+    ALLOWED_ORIGINS: { type: 'text', value: origin },
+    PUBLIC_NODE: { type: 'text', value: edge },
+    NODE_AUTH_SECRET: { type: 'text', value: nodeSecret },
+    PROBE_KEY: { type: 'text', value: probeKey },
+  };
+  const signedNodeCalls: string[] = [];
+  const runtime = new Miniflare({
+    cf: false,
+    enableDevRegistry: false,
+    workers: [
+      {
+        config,
+        dev: {
+          outboundService: {
+            type: 'fetcher',
+            handler(request) {
+              const url = new URL(request.url);
+              if (url.origin === edge) {
+                const sig = request.headers.get('x-pixiviz-node-auth');
+                if (!sig || !/^\d{13}\.[a-f0-9]{64}$/.test(sig)) {
+                  return new EdgeResponse(null, { status: 403 });
+                }
+                signedNodeCalls.push(url.pathname);
+                return EdgeResponse.json(
+                  { illusts: [art(safe)], has_more: false },
+                  { headers: { 'access-control-allow-origin': origin } },
+                );
+              }
+              return new EdgeResponse(null, { status: 404 });
+            },
+          },
+        },
+      },
+    ],
+  });
+  t.after(() => runtime.dispose());
+  await runtime.ready;
+  const db = await migrate(runtime, false);
+  await db
+    .prepare('INSERT INTO site_config(revision,payload) VALUES(1,?)')
+    .bind(JSON.stringify({ services: { api: [edge] } }))
+    .run();
+
+  // Upfront pre-filter drops obvious scrapers and scanner probes before SvelteKit SSR or node calls.
+  for (const [path, headers] of [
+    ['/.env', {}],
+    ['/wp-login.php', {}],
+    ['/actuator/env', {}],
+    ['/rank', { 'user-agent': 'Java/17.0.2' }],
+    ['/rank', { 'user-agent': 'Go-http-client/1.1' }],
+    ['/rank', { 'user-agent': 'python-requests/2.32.0' }],
+    ['/rank', { 'user-agent': 'Mozilla/5.0 (compatible; Nuclei)' }],
+    ['/v1/ping', { 'user-agent': 'Go-http-client/2.0' }],
+  ] as [string, Record<string, string>][]) {
+    const blocked = await runtime.dispatchFetch(origin + path, { headers });
+    assert.equal(blocked.status, 403, path);
+    assert.doesNotMatch(await blocked.text(), /<!doctype html>|<main/i);
+  }
+
+  // Bare headless API and image scrapes without Origin or same-origin Fetch Metadata fail closed.
+  assert.equal((await runtime.dispatchFetch(origin + rank)).status, 403);
+  assert.equal((await runtime.dispatchFetch(origin + '/image' + master(safe))).status, 403);
+
+  // SSR page load still works end-to-end and signs its outbound node fetch with NODE_AUTH_SECRET.
+  const page = await runtime.dispatchFetch(origin + '/rank');
+  assert.equal(page.status, 200);
+  assert.ok((await page.text()).includes('湖上 ' + safe));
+  assert.deepEqual(signedNodeCalls, ['/v1/illust/rank']);
+
+  // Same-origin browser fetch and operator probe key both succeed.
+  assert.equal(
+    (
+      await runtime.dispatchFetch(origin + rank, {
+        headers: { 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors', 'x-pixiviz': '1' },
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (await runtime.dispatchFetch(origin + rank, { headers: { 'x-pixiviz-probe': probeKey } })).status,
+    200,
+  );
+  assert.equal(
+    (await runtime.dispatchFetch(origin + rank, { headers: { 'x-pixiviz-probe': 'invalid' } })).status,
+    403,
+  );
 });

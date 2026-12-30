@@ -11,6 +11,8 @@ const optionalSecrets = [
   'TOKEN_ENCRYPTION_KEY',
   'OPENROUTER_API_KEY',
   'RISK_HASH_KEY',
+  'NODE_AUTH_SECRET',
+  'PROBE_KEY',
 ];
 const settings = [
   'PIXIV_USER_AGENT',
@@ -53,8 +55,12 @@ export default defineConfig(({ mode }) => {
     if (host.length > 253 || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(host))
       throw new Error('PIXIVIZ_DOMAINS must contain bare domain names');
   }
+  const allowedOrigins =
+    value('ALLOWED_ORIGINS') ||
+    (domains.length ? domains.map((host) => 'https://' + host).join(',') : undefined);
   const env = {
     ...(domains[0] ? { SITE_ORIGIN: bindings.text('https://' + domains[0]) } : {}),
+    ...(allowedOrigins ? { ALLOWED_ORIGINS: bindings.text(allowedOrigins) } : {}),
     DB: bindings.d1({
       name: 'pixiviz',
       id:

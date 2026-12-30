@@ -38,7 +38,7 @@ export const load: LayoutLoad = async ({ fetch, url }) => {
   const recovery = browser && document.querySelector<HTMLMetaElement>('meta[name="pixiviz-recovery"]');
   const data: PageBoot = recovery
     ? resume(recovery.content)
-    : await (await fetch('/boot', { credentials: 'omit' })).json();
+    : await (await fetch('/boot', { credentials: 'omit', headers: { 'x-pixiviz': '1' } })).json();
   if (data.restricted && url.pathname !== '/anti-share') redirect(307, '/anti-share');
   return { boot: data.boot, siteOrigin: data.siteOrigin };
 };

@@ -1,4 +1,5 @@
 import { waitUntil } from 'cloudflare:workers';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { edgeCache } from '#core/edge.ts';
 import { configured } from './email';
 import { origins } from '#jindan';
@@ -15,6 +16,11 @@ export function siteOrigin(site: Site, url: URL) {
 
 const parsedByDb = new WeakMap<Database, CachedConfig>();
 const inflightByDb = new WeakMap<Database, Promise<Boot>>();
+const requestBoot = new AsyncLocalStorage<{ pending?: Promise<Boot> }>();
+
+export function withRequestBoot<T>(run: () => Promise<T>): Promise<T> {
+  return requestBoot.run({}, run);
+}
 
 export function recoveryEndpoint(endpoints: string[]) {
   const value = bindings.JINDAN_RECOVERY_MIRROR?.trim();
@@ -66,13 +72,12 @@ async function loadBoot(db: Database | undefined): Promise<Boot> {
           previous.endsAt === row.ends_at &&
           previous.site.expiresAt > Date.now()
         ) {
-          directory = structuredClone(previous.site);
           // A warm isolate may reuse the projection for hours. The active row
           // was just checked, so mirrors can receive a fresh bounded lifetime.
-          directory.expiresAt = Math.min(
-            row.ends_at === null ? Infinity : row.ends_at * 1000,
-            Date.now() + 86400000,
-          );
+          directory = {
+            ...previous.site,
+            expiresAt: Math.min(row.ends_at === null ? Infinity : row.ends_at * 1000, Date.now() + 86400000),
+          };
         } else {
           const text =
             row.payload ??
@@ -105,15 +110,25 @@ async function loadBoot(db: Database | undefined): Promise<Boot> {
 }
 
 export function getBoot(): Promise<Boot> {
+  const scope = requestBoot.getStore();
+  if (scope?.pending) return scope.pending;
   const db = bindings.DB;
-  if (!db) return loadBoot(undefined);
-  const active = inflightByDb.get(db);
-  if (active) return active.then((boot) => structuredClone(boot));
-  const pending = loadBoot(db).finally(() => {
-    inflightByDb.delete(db);
-  });
-  inflightByDb.set(db, pending);
-  return pending.then((boot) => structuredClone(boot));
+  let pending: Promise<Boot>;
+  if (!db) {
+    pending = loadBoot(undefined);
+  } else {
+    const active = inflightByDb.get(db);
+    if (active) {
+      pending = active;
+    } else {
+      pending = loadBoot(db).finally(() => {
+        inflightByDb.delete(db);
+      });
+      inflightByDb.set(db, pending);
+    }
+  }
+  if (scope) scope.pending = pending;
+  return pending;
 }
 
 // Only the public manifest and directory endpoints may tolerate a short

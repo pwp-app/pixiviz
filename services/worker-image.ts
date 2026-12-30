@@ -10,6 +10,9 @@ export default {
     cache ??= previews(waitUntil, { maxSize: cacheSize(env.IMAGE_CACHE_MAX_BYTES, true) });
     return imageProxy(request, {
       ALLOWED_ORIGINS: env.ALLOWED_ORIGINS,
+      NODE_AUTH_SECRET: env.NODE_AUTH_SECRET,
+      PROBE_KEY: env.PROBE_KEY,
+      client: request.headers.get('cf-connecting-ip') || '',
       previews: cache,
     });
   },

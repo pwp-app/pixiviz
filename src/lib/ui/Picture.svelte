@@ -121,6 +121,7 @@
         style:object-fit={fit}
         style:object-position={position}
         referrerpolicy="no-referrer"
+        crossorigin={local ? undefined : 'anonymous'}
       />
     </noscript>
   {:else}
@@ -136,7 +137,7 @@
           style:object-fit={fit}
           style:object-position={position}
           referrerpolicy="no-referrer"
-          crossorigin={key ? 'anonymous' : undefined}
+          crossorigin={local ? undefined : 'anonymous'}
           src={path}
           {@attach (img) => observe(img, path)}
         />

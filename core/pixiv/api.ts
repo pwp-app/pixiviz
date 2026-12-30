@@ -1,10 +1,11 @@
 import type { EdgeCache, WaitUntil } from '../edge';
+import { checkEnumeration, checkRate, readOnly } from '../guard';
 import { rememberResponse } from '../safety/media';
 import { restorePublic } from './public';
 import { policyHash } from '../safety/version';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
-import { Failure, ProviderDenied, failure, readOnly } from '../http';
+import { Failure, ProviderDenied, failure } from '../http';
 import type { Artwork, Gallery, Payload } from '../contracts';
 import { fetchApp } from './app';
 import { hasPixivAuth } from './token';
@@ -26,8 +27,19 @@ export interface ApiEnv extends DecisionEnv, StorageEnv, ArtworkEnv {
   publicSource?: { origin: string; read: (query: Query) => Promise<Result> };
 }
 type Entry = Pick<Result, 'data' | 'source'> & { created: number };
-type MemoEntry = Entry & { bytes: Uint8Array };
+type MemoEntry = Entry & { bytes?: Uint8Array; json?: string };
 const snapshotMemo = new Map<string, MemoEntry>();
+const catalogMemo = new Map<string, { json: string; items: Artwork[]; expires: number }>();
+
+function rememberSnapshot(key: string, entry: MemoEntry) {
+  snapshotMemo.delete(key);
+  snapshotMemo.set(key, entry);
+  while (snapshotMemo.size > 64) {
+    const oldest = snapshotMemo.keys().next().value;
+    if (oldest === undefined) break;
+    snapshotMemo.delete(oldest);
+  }
+}
 
 function clonePayload<T extends Payload>(data: T): T {
   return structuredClone(data);
@@ -55,7 +67,7 @@ async function readCache(
     const now = Date.now();
     if (item.raw) {
       const hit = snapshotMemo.get(key);
-      if (hit && Buffer.compare(item.raw, hit.bytes) === 0) {
+      if (hit?.bytes && Buffer.compare(item.raw, hit.bytes) === 0) {
         if (now - hit.created >= 86400000) {
           snapshotMemo.delete(key);
           void archive.delete(key).catch(() => {});
@@ -67,11 +79,27 @@ async function readCache(
       }
     }
     let cached: { created?: unknown; source?: unknown; data?: unknown };
+    let json = '';
     let memoize = false;
     try {
-      const json = await item.text();
+      json = await item.text();
+      if (!item.raw) {
+        const hit = snapshotMemo.get(key);
+        if (hit?.json === json) {
+          if (now - hit.created >= 86400000) {
+            snapshotMemo.delete(key);
+            void archive.delete(key).catch(() => {});
+            return;
+          }
+          snapshotMemo.delete(key);
+          snapshotMemo.set(key, hit);
+          return { data: clonePayload(hit.data), source: hit.source, created: hit.created };
+        }
+      }
       // A highly compressible gallery can still occupy megabytes once parsed.
-      memoize = !!item.raw && item.raw.byteLength <= 65536 && Buffer.byteLength(json) <= 128 * 1024;
+      memoize =
+        (item.raw ? item.raw.byteLength <= 65536 : json.length <= 131072) &&
+        Buffer.byteLength(json) <= 128 * 1024;
       cached = JSON.parse(json);
     } catch {
       snapshotMemo.delete(key);
@@ -103,19 +131,14 @@ async function readCache(
       void archive.delete(key).catch(() => {});
       return;
     }
-    if (item.raw && memoize) {
-      snapshotMemo.delete(key);
-      snapshotMemo.set(key, {
+    if (memoize) {
+      rememberSnapshot(key, {
         bytes: item.raw,
+        json: item.raw ? undefined : json,
         data: clonePayload(data),
         source: cached.source,
         created: cached.created,
       });
-      while (snapshotMemo.size > 64) {
-        const oldest = snapshotMemo.keys().next().value;
-        if (oldest === undefined) break;
-        snapshotMemo.delete(oldest);
-      }
     }
     return { data, source: cached.source, created: cached.created };
   } catch {
@@ -196,17 +219,45 @@ async function localWorks(
   const hit = await edge?.get(slot);
   if (hit) {
     try {
-      const data = restorePublic(q, await hit.json());
-      if (data && 'illusts' in data) {
+      const json = await hit.text();
+      const memo = catalogMemo.get(slot);
+      if (memo && memo.json === json && memo.expires > Date.now()) {
+        const data: Gallery = { illusts: structuredClone(memo.items), has_more: true };
         await excludeWithdrawn(db, data, id);
         if (data.illusts.length >= 12) return data.illusts;
+      } else {
+        const data = restorePublic(q, JSON.parse(json));
+        if (data && 'illusts' in data) {
+          if (json.length <= 131072) {
+            catalogMemo.delete(slot);
+            catalogMemo.set(slot, {
+              json,
+              items: structuredClone(data.illusts),
+              expires: Date.now() + 60000,
+            });
+            while (catalogMemo.size > 32) {
+              const oldest = catalogMemo.keys().next().value;
+              if (oldest === undefined) break;
+              catalogMemo.delete(oldest);
+            }
+          }
+          await excludeWithdrawn(db, data, id);
+          if (data.illusts.length >= 12) return data.illusts;
+        }
       }
     } catch (error) {
       if (error instanceof Failure && error.code === 'filtered') throw error;
     }
   }
   const items = await recommend(db, policy, id).catch(() => []);
-  if (items.length >= 12) edge?.put(slot, JSON.stringify({ illusts: items, has_more: true }), 60);
+  if (items.length >= 12) {
+    const json = JSON.stringify({ illusts: items, has_more: true });
+    edge?.put(slot, json, 60);
+    if (json.length <= 131072) {
+      catalogMemo.delete(slot);
+      catalogMemo.set(slot, { json, items: structuredClone(items), expires: Date.now() + 60000 });
+    }
+  }
   return items;
 }
 
@@ -297,7 +348,18 @@ export async function query(q: Query, env: ApiEnv, client = '') {
     if (age < 300) rememberResponse(cached.data, cached.created);
     const hit = response(cached, 'hit', local);
     if (edgeHit) hit.headers.set('x-pixiviz-edge', 'hit');
-    else edge?.put(edgeKey, JSON.stringify(cached), ttl(q) - age);
+    else if (edge) {
+      const json = JSON.stringify(cached);
+      edge.put(edgeKey, json, ttl(q) - age);
+      if (json.length <= 131072 && Buffer.byteLength(json) <= 128 * 1024) {
+        rememberSnapshot(edgeKey, {
+          json,
+          data: clonePayload(cached.data),
+          source: cached.source,
+          created: cached.created,
+        });
+      }
+    }
     return hit;
   }
   let stage: 'upstream' | 'review' | 'approved' = 'upstream';
@@ -369,6 +431,14 @@ export async function query(q: Query, env: ApiEnv, client = '') {
           ]);
         }
         edge?.put(edgeKey, json, ttl(q));
+        if (edge && json.length <= 131072 && Buffer.byteLength(json) <= 128 * 1024) {
+          rememberSnapshot(edgeKey, {
+            json,
+            data: clonePayload(entry.data),
+            source: entry.source,
+            created: entry.created,
+          });
+        }
         if (!admitted) return response(entry, 'budget', fresh);
       } catch {
         return response(entry, 'write-failed');
@@ -418,12 +488,29 @@ export async function query(q: Query, env: ApiEnv, client = '') {
 }
 
 export async function api(request: Request, env: ApiEnv = {}, client = '') {
-  const response = await readOnly(request, env, async (url) => {
-    if (url.pathname === '/v1/ping')
-      return Response.json({ pong: 1 }, { headers: { 'cache-control': 'no-store' } });
-    const parsed = parseQuery(url);
-    return query(parsed, env, client);
-  });
+  const response = await readOnly(
+    request,
+    { ...env, client },
+    async (url, { trusted }) => {
+      if (url.pathname === '/v1/ping') {
+        if (!trusted) checkRate('health', client, 120);
+        return Response.json({ pong: 1 }, { headers: { 'cache-control': 'no-store' } });
+      }
+      const parsed = parseQuery(url);
+      if (!trusted) {
+        checkRate('api', client, 120);
+        if (parsed.route === 'illust/search' || parsed.route === 'user/search') {
+          checkRate('api-search', client, 30);
+        } else if (parsed.route === 'search/suggestions') {
+          checkRate('api-suggest', client, 60);
+        } else if (parsed.id && parsed.route !== 'illust/related') {
+          checkEnumeration('api-enum', client, Number(parsed.id), 60);
+        }
+      }
+      return query(parsed, env, client);
+    },
+    (url) => (url.pathname === '/v1/ping' ? 'health' : 'api'),
+  );
   const path = new URL(request.url).pathname;
   const search =
     path === '/v1/illust/search' || path === '/v1/user/search' || path === '/v1/search/suggestions';

@@ -21,9 +21,9 @@ function endpoint(origin: string, q: Query) {
   return url;
 }
 
-async function load(url: URL, site: string) {
+async function load(url: URL, site: string, secret?: string) {
   const headers = new Headers({ Accept: 'application/json' });
-  identifyNodeRequest(headers, site);
+  identifyNodeRequest(headers, site, url, secret);
   const response = await fetch(url, {
     headers,
     credentials: 'omit',
@@ -58,6 +58,7 @@ export function publicSource(
   pin: string | undefined,
   site: Site | undefined,
   request: URL,
+  secret?: string,
 ): ApiEnv['publicSource'] {
   if (!pin || !site || site.expiresAt <= Date.now() || site.settings.maintenance) return;
   const url = URL.parse(pin);
@@ -72,10 +73,10 @@ export function publicSource(
     async read(q) {
       const url = endpoint(pin, q);
       if (q.route === 'ugoira/meta') {
-        const detail = await load(new URL('/v1/illust/detail?id=' + q.id, pin), request.origin);
+        const detail = await load(new URL('/v1/illust/detail?id=' + q.id, pin), request.origin, secret);
         if (!('illust' in detail.data) || detail.data.illust.type !== 'ugoira')
           throw new Failure(403, 'filtered');
-        const animation = await load(url, request.origin);
+        const animation = await load(url, request.origin, secret);
         return {
           data: animation.data,
           subject: detail.data.illust,
@@ -83,7 +84,7 @@ export function publicSource(
           localReviewOnly: detail.localReviewOnly || animation.localReviewOnly,
         };
       }
-      return { ...(await load(url, request.origin)), source: 'node' };
+      return { ...(await load(url, request.origin, secret)), source: 'node' };
     },
   };
 }

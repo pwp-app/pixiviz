@@ -1,5 +1,5 @@
 import { browser } from '$app/env';
-import { Failure, limitedText } from '#core/http.ts';
+import { Failure, isInternalResponse, limitedText } from '#core/http.ts';
 import { restorePublic } from '#core/pixiv/public.ts';
 import { incompleteSearchReview } from '#core/pixiv/query.ts';
 import { BLOCK, LEGACY, REVIEW, classify, ready, searchTerm } from '#core/safety/filter.ts';
@@ -67,6 +67,7 @@ async function fetchFromNodes<R extends Route>(
       const timeout = AbortSignal.timeout(remaining);
       const init: RequestInit & { priority?: 'low' } = {
         credentials: 'omit',
+        ...(origin ? {} : { headers: { 'x-pixiviz': '1' } }),
         ...(route.includes('search') ? { cache: 'no-store' } : {}),
         // Workers default to follow/manual. Reject redirects explicitly on both runtimes.
         redirect: 'manual',
@@ -90,10 +91,13 @@ async function fetchFromNodes<R extends Route>(
       }
       // External nodes are independent deployments. Treat their JSON like a
       // stored snapshot and re-apply the current policy before rendering it.
+      // During SSR, handleFetch stamps responses already validated in this isolate.
       const body =
         browser && origin ? JSON.parse(await limitedText(response, 8 * 1024 * 1024)) : await response.json();
       if (response.ok && !body?.error) {
-        const value = restorePublic({ route, id: params.id }, body) as Responses[R] | undefined;
+        const value = (
+          !browser && isInternalResponse(response) ? body : restorePublic({ route, id: params.id }, body)
+        ) as Responses[R] | undefined;
         if (value) {
           if (browser) {
             void writeApiCache(route, params, value, response.headers);

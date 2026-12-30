@@ -19,7 +19,7 @@ export const GET: RequestHandler = async ({ request, url, params, getClientAddre
   } catch {
     /* anonymous internal fetch */
   }
-  const source = publicSource(bindings.PUBLIC_NODE, directory, url);
+  const source = publicSource(bindings.PUBLIC_NODE, directory, url, bindings.NODE_AUTH_SECRET);
   return api(
     request,
     { ...bindings, waitUntil, publicSource: source, edge: edgeCache(url.origin, waitUntil) },

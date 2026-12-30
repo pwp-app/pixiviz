@@ -19,6 +19,7 @@ const { values } = parseArgs({
     split: { type: 'boolean', default: false },
     site: { type: 'boolean', default: false },
     'require-live-app': { type: 'boolean', default: false },
+    'probe-key': { type: 'string' },
   },
 });
 function origin(input: string) {
@@ -39,11 +40,13 @@ assert.ok(
   'Use --site for the integrated app or --split for independent services',
 );
 install(new WebAssembly.Module(Uint8Array.from(await readFile('core/safety/filter.wasm'))));
+const probeKey = values['probe-key'] || process.env.PIXIVIZ_PROBE_KEY || process.env.PROBE_KEY || '';
 async function get(endpoint: string, expected = 200) {
   const start = performance.now();
   const result = await fetch(endpoint, {
     credentials: 'omit',
     redirect: 'error',
+    headers: probeKey ? { 'x-pixiviz-probe': probeKey } : undefined,
     signal: AbortSignal.timeout(25000),
   });
   console.log(

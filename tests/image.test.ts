@@ -36,7 +36,20 @@ test('fixed upstream, explicit paths, origin checks and no open forwarder', asyn
     assert.ok((await imageProxy(local(path), env)).status >= 400);
   }
   assert.equal((await imageProxy(requestFor(50, { method: 'POST' }), env)).status, 405);
-  assert.equal((await imageProxy(requestFor(50, { headers: { Range: 'bytes=1-3,6-9' } }), env)).status, 416);
+  assert.equal(
+    (
+      await imageProxy(
+        requestFor(50, { headers: { Origin: 'https://reader.test', Range: 'bytes=1-3,6-9' } }),
+        env,
+      )
+    ).status,
+    416,
+  );
+  assert.equal((await imageProxy(requestFor(50), env)).status, 403);
+  assert.equal(
+    (await imageProxy(requestFor(50, { headers: { 'sec-fetch-site': 'cross-site' } }), env)).status,
+    403,
+  );
   assert.equal(
     (await imageProxy(requestFor(50, { headers: { Origin: 'https://unknown.test' } }), env)).status,
     403,

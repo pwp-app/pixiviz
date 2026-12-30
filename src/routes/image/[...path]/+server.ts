@@ -12,17 +12,26 @@ import type { RequestHandler } from './$types';
 
 let cache: PreviewCache | undefined;
 
-export const GET: RequestHandler = async ({ request, url }) => {
+export const GET: RequestHandler = async ({ request, url, getClientAddress }) => {
   cache ??= previews(waitUntil, { maxSize: cacheSize(bindings.IMAGE_CACHE_MAX_BYTES, true) });
   const directory =
     bindings.PUBLIC_NODE && request.method !== 'OPTIONS' && url.pathname !== '/image/health'
       ? (await getBoot()).directory
       : undefined;
-  const source = publicSource(bindings.PUBLIC_NODE, directory, url);
+  let client = '';
+  try {
+    client = getClientAddress();
+  } catch {
+    /* anonymous internal fetch */
+  }
+  const source = publicSource(bindings.PUBLIC_NODE, directory, url, bindings.NODE_AUTH_SECRET);
   const env = { ...bindings, waitUntil, publicSource: source, edge: edgeCache(url.origin, waitUntil) };
   return imageProxy(request, {
     previews: cache,
     ALLOWED_ORIGINS: bindings.ALLOWED_ORIGINS,
+    NODE_AUTH_SECRET: bindings.NODE_AUTH_SECRET,
+    PROBE_KEY: bindings.PROBE_KEY,
+    client,
     mediaVerdict: (id, path) => mediaVerdict(env, id, path),
     onDeny: (id) => {
       waitUntil(withdraw(env.DB, [id]).catch(() => {}));

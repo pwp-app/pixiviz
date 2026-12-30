@@ -131,7 +131,12 @@ export async function excludeWithdrawn(db: Database, data: Payload, subject?: nu
     for (const preview of data.user_previews) preview.illusts = preview.illusts.filter(keep);
 }
 
-export function similar(seed: Artwork, candidates: Artwork[], limit = 24) {
+function rankCandidates(
+  seed: Artwork,
+  candidates: readonly Artwork[],
+  limit: number,
+  validate?: (item: Artwork) => Artwork | undefined,
+) {
   const seen = new Set([seed.id]);
   const tags = new Set(labels(seed));
   const scores = [];
@@ -154,21 +159,56 @@ export function similar(seed: Artwork, candidates: Artwork[], limit = 24) {
   }
   scores.sort((a, b) => b.score - a.score || b.work.id - a.work.id);
   const counts = new Map<number, number>();
-  const chosen = [];
+  const chosen: Artwork[] = [];
   for (const { work } of scores) {
     const count = counts.get(work.user.id) || 0;
     if (count >= 2) continue;
-    counts.set(work.user.id, count + 1);
-    chosen.push(work);
+    const clean = validate ? validate(work) : work;
+    if (!clean) continue;
+    counts.set(clean.user.id, count + 1);
+    chosen.push(clean);
     if (chosen.length >= limit) break;
   }
   return chosen;
+}
+
+export function similar(seed: Artwork, candidates: Artwork[], limit = 24) {
+  return rankCandidates(seed, candidates, limit);
+}
+
+function parseCardCandidate(row: { card: string; id: number }): Artwork | undefined {
+  try {
+    const raw = JSON.parse(row.card) as Artwork;
+    if (
+      raw &&
+      typeof raw === 'object' &&
+      raw.id === row.id &&
+      raw.width > 0 &&
+      raw.height > 0 &&
+      raw.user &&
+      typeof raw.user.id === 'number' &&
+      Array.isArray(raw.tags)
+    ) {
+      return raw;
+    }
+  } catch {
+    /* invalid rows are omitted */
+  }
 }
 
 function decode(row: { card: string; id: number }) {
   try {
     const item = artwork(JSON.parse(row.card));
     if (item?.id === row.id) return item;
+  } catch {
+    /* invalid or old rows are omitted */
+  }
+}
+
+function verifyCandidate(candidate: Artwork) {
+  try {
+    const item = artwork(candidate);
+    if (item?.id === candidate.id) return item;
   } catch {
     /* invalid or old rows are omitted */
   }
@@ -202,12 +242,20 @@ export async function popular(db: Database, policy: string) {
     .all<{ card: string; id: number; policy: string; checked: number }>();
   const score = (item: Artwork) =>
     (item.total_bookmarks || 0) * 5 + (item.total_likes || 0) * 2 + (item.total_view || 0) / 100;
-  return results
+  const candidates = results
     .filter((row) => row.policy === policy && row.checked <= time && row.checked > time - lifetime)
-    .map(decode)
+    .map(parseCardCandidate)
     .filter((item): item is Artwork => item?.type === 'illust')
-    .sort((a, b) => score(b) - score(a) || b.id - a.id)
-    .slice(0, 30);
+    .sort((a, b) => score(b) - score(a) || b.id - a.id);
+  const chosen: Artwork[] = [];
+  for (const candidate of candidates) {
+    const clean = verifyCandidate(candidate);
+    if (clean?.type === 'illust') {
+      chosen.push(clean);
+      if (chosen.length >= 30) break;
+    }
+  }
+  return chosen;
 }
 
 export async function recommend(db: Database, policy: string, id: number) {
@@ -230,9 +278,11 @@ export async function recommend(db: Database, policy: string, id: number) {
     )
     .bind(JSON.stringify(slots), id, policy, time - lifetime, time)
     .all<{ card: string; id: number }>();
-  return similar(
+  return rankCandidates(
     seed,
-    results.map(decode).filter((work): work is Artwork => !!work),
+    results.map(parseCardCandidate).filter((work): work is Artwork => !!work),
+    24,
+    verifyCandidate,
   );
 }
 

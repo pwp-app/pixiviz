@@ -1,5 +1,6 @@
 import { artworkId } from '../images';
 import { isObject, record, type Payload } from '../contracts';
+import { checkEnumeration } from '../guard';
 import { Failure, fetchRead, limitedText, statusFailure, type ReadOptions } from '../http';
 import { hasRating, restricted, risky } from './metadata';
 
@@ -26,7 +27,7 @@ export function rememberResponse(data: Payload, verifiedAt = Date.now()) {
     });
 }
 
-export async function verifyMedia(path: string, env: ReadOptions, signal: AbortSignal) {
+export async function verifyMedia(path: string, env: ReadOptions, signal: AbortSignal, trusted = false) {
   // Profile and background paths have a different ID namespace. Never treat
   // the numeric prefix of a profile image as an illustration verdict.
   if (/^\/(?:c\/[^/]+\/)?(?:user-profile|background)\/img\//.test(path)) return;
@@ -34,6 +35,10 @@ export async function verifyMedia(path: string, env: ReadOptions, signal: AbortS
   if (!id) throw new Failure(400, 'invalid_image');
   const cached = verdicts.get(id);
   if (cached && !cached.allowed && cached.expires > Date.now()) throw new Failure(403, 'filtered');
+  const warmAllowed = !!cached?.allowed && cached.expires > Date.now();
+  if (!warmAllowed && !trusted && env.client) {
+    checkEnumeration('image-verdict', env.client, id, 45);
+  }
   if (env.mediaVerdict) {
     // Only an explicit miss may use the public check. An authorization
     // error or a path mismatch must not fall through to an ID-only verdict.
@@ -45,7 +50,7 @@ export async function verifyMedia(path: string, env: ReadOptions, signal: AbortS
     if (current === 'local-only') return current;
     if (current === true) return;
   }
-  if (cached?.allowed && cached.expires > Date.now()) return;
+  if (warmAllowed) return;
   // A separately deployed proxy has no API database or credentials. Check
   // the public rating at a fixed host before fetching any artwork bytes.
   const response = await fetchRead(env, 'https://www.pixiv.net/ajax/illust/' + id + '?lang=zh', {

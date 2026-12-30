@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { getAccount, sendCode, verifyCode, forgetCodes, receipt, receiptOwner, type LoginEnv } from './email';
 import { manageAnnouncements } from './announcements';
 import { isObject } from '#core/contracts.ts';
+import { checkRate } from '#core/guard.ts';
 import { Failure, limitedText, problem } from '#core/http.ts';
 import type { Database } from '#core/pixiv/token.ts';
 import { normalizeEmail, type Role } from '#lib/identity.ts';
@@ -133,12 +134,20 @@ export async function accountApi(
 ) {
   try {
     const { action, request, token } = ctx;
+    const expectedOrigin = new URL(request.url).origin;
+    const origin = request.headers.get('origin');
+    const referer = request.headers.get('referer');
+    const site = request.headers.get('sec-fetch-site')?.toLowerCase();
     if (
       request.headers.get('x-pixiviz') !== '1' ||
-      (request.method !== 'GET' && request.headers.get('origin') !== new URL(request.url).origin)
+      (origin !== null && origin !== expectedOrigin) ||
+      (request.method !== 'GET' && origin !== expectedOrigin) ||
+      (referer !== null && URL.parse(referer)?.origin !== expectedOrigin) ||
+      (site !== undefined && site !== 'same-origin')
     ) {
       throw new Failure(403, 'origin_denied');
     }
+    checkRate('account-pre', ctx.ip, 150, 10_000);
     if (action === 'logout' && request.method === 'POST') {
       ctx.cookie('', 0);
       if (token && db) await db.prepare('DELETE FROM sessions WHERE hash=?').bind(digest(token)).run();

@@ -1,5 +1,6 @@
 import type { R2Bucket, R2ObjectBody } from '@cloudflare/workers-types';
 import { discover, isRecord, origins, parseDirectory } from '#jindan';
+import { hasScannerSignature, isScraperAgent } from '../core/scanner';
 import { decodeSettings } from '#lib/directory.ts';
 
 type Env = { DIRECTORIES: R2Bucket; SITE_ORIGIN: string };
@@ -19,7 +20,11 @@ async function read(object: R2ObjectBody | null) {
 
 export default {
   async fetch(request: Request, env: Env) {
-    const { pathname } = new URL(request.url);
+    const url = new URL(request.url);
+    const { pathname } = url;
+    if (isScraperAgent(request.headers.get('user-agent')) || hasScannerSignature(request, url)) {
+      return new Response(null, { status: 403, headers });
+    }
     if (request.method !== 'GET') {
       return new Response(null, { status: 405, headers: { ...headers, allow: 'GET' } });
     }
