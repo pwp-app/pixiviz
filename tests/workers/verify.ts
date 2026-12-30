@@ -223,10 +223,20 @@ for (const target of ['site', 'api', 'image'] as const) {
       } else {
         await db
           .prepare('INSERT INTO site_config(revision,payload) VALUES(?,?)')
-          .bind(14, JSON.stringify({ settings: { registration: true, sponsor: true } }))
+          .bind(14, JSON.stringify({ settings: { registration: true, sponsor: true, antiShare: true } }))
           .run();
         const directory = (await (await get('/jdc')).json()) as { data: { revision: number } };
         assert.equal(directory.data.revision, 14);
+        const restricted = await runtime.dispatchFetch(origin + '/rank', {
+          headers: { 'user-agent': 'MicroMessenger' },
+          redirect: 'manual',
+        });
+        assert.equal(restricted.status, 307);
+        assert.equal(new URL(restricted.headers.get('location')!, origin).pathname, '/anti-share');
+        const shell = await get('/shell');
+        assert.equal(shell.headers.get('cache-control'), 'no-store');
+        assert.equal(JSON.parse(shell.headers.get('x-pixiviz-shell')!).revision, 14);
+        assert.doesNotMatch(await shell.text(), /node_ids|data-sveltekit-fetched|<main/);
         assert.deepEqual(await (await get('/announcements')).json(), { announcements: [] });
         const base = origin + '/_pixiviz/cache/1/';
         await cachedResponse(

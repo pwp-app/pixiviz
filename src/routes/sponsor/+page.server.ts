@@ -6,6 +6,7 @@ import { filtered } from '#core/safety/filter.ts';
 import { policyHash } from '#core/safety/version.ts';
 import { limitedText } from '#core/http.ts';
 import { bindings } from '#lib/server/bindings.ts';
+import { getBoot } from '#lib/server/directory.ts';
 import type { PageServerLoad } from './$types';
 
 const amount = (value: unknown) => (Number.isFinite(Number(value)) && Number(value) >= 0 ? Number(value) : 0);
@@ -27,8 +28,8 @@ export function _supporters(raw: unknown, all: boolean) {
 
 type Info = { amounts: number[]; timestamp: string; list: ReturnType<typeof _supporters> };
 
-export const load: PageServerLoad = async ({ fetch, parent, url }) => {
-  const { boot } = await parent();
+export const load: PageServerLoad = async ({ fetch, url }) => {
+  const boot = await getBoot();
   const all = url.searchParams.get('all') === '1';
   const api = safeLink(bindings.SPONSOR_API)?.replace(/\/$/, '');
   if (!boot.directory.settings.sponsor || !api) return { enabled: false, all, info: null };

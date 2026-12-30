@@ -18,7 +18,13 @@ export type Settings = {
   migrateFrom: string[];
 };
 export type Site = Directory<Settings> & { viaSite?: string };
-export type Boot = { directory: Site; endpoints: string[]; mail: boolean };
+export type Boot = { directory: Site; endpoints: string[]; mail: boolean; recovered?: 'network' | 'cache' };
+export type PageBoot = { boot: Boot; siteOrigin: string; restricted: boolean };
+export type ShellInfo = Pick<Boot, 'endpoints' | 'mail'> & Pick<Site, 'revision' | 'expiresAt'>;
+
+export function restrictedBrowser(site: Site, agent: string) {
+  return site.settings.antiShare && /MicroMessenger|\bQQ\//i.test(agent);
+}
 
 export function decodeSettings(input: unknown): Settings {
   const raw = record(input);
@@ -65,6 +71,7 @@ export function publicDirectory(raw: unknown, revision: number, end?: number, no
       api: origins(services.api ?? []),
       images: origins(services.images ?? []),
       downloads: origins(services.downloads ?? []),
+      assets: origins(services.assets ?? []),
     },
     settings: decodeSettings(config.settings),
   };

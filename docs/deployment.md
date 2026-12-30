@@ -14,7 +14,7 @@
 
 建议按 `.node-version` 使用 Node.js 26 LTS。Cloudflare 的[构建镜像](https://developers.cloudflare.com/workers/ci-cd/builds/build-image/)支持用此文件指定 Node.js 版本。项目也在 Node.js 22.19 和 24.22 上验证过安装与构建。使用精简 Linux 镜像做构建或本地验收时，请先安装系统根证书包（Debian 上为 `ca-certificates`），否则 workerd 无法初始化 TLS。`npm ci` 后运行 `npm run setup:local` 和 `npm run dev`。本机模拟器的开发与测试数据库使用不同 ID。`npm run preview` 先迁移本机数据库并重新打包，可测试 PWA 和完整 Worker。预览和测试构建会替换预构建目录，正式部署前请重新执行 `npm run build`。`npm run db:local` 可单独应用开发迁移，`npm run db:query -- --sql "SELECT revision FROM site_config"` 用 Wrangler 查询同一份本地数据。
 
-`.dev.vars` 仅供本机使用，首次设置会生成一次随机认证密钥。`npm run setup:local` 会保留已有文件。若要在全新环境测试邮件登录，请先允许此命令生成文件，再按 `.dev.vars.example` 增补选项。`npm run test:e2e` 会生成隔离的测试邮件并在结束后清理。请勿把开发邮件、凭据、数据库或模拟器目录提交到仓库。
+`.dev.vars` 仅供本机使用，首次设置会生成一次随机认证密钥。`npm run setup:local` 会保留已有文件。若要在全新环境测试邮件登录，请先允许此命令生成文件，再按 `.dev.vars.example` 增补选项。`npm run test:e2e` 会生成隔离的测试邮件并在结束后清理。镜像恢复测试还会用本机的 `openssl` 命令生成临时 HTTPS 证书，仅保留在测试进程内。请勿把开发邮件、凭据、数据库或模拟器目录提交到仓库。
 
 ## 一体版 Cloudflare
 
@@ -159,6 +159,10 @@ npm run --silent directory -- .local/site.json 1 --mirror > .local/directory.jso
 ```
 
 在 JinDan 仓库运行 `npm ci`，预检后执行 `npx wrangler deploy -c packages/worker/wrangler.toml`。确认镜像地址的 `GET /jdc` 返回正确版本，再把镜像的 HTTPS 来源填入主站的 `PIXIVIZ_JINDAN_MIRRORS` 并重新构建发布。静态目录会在生成后 24 小时失效，需提前重新生成并上传。变更内容时同步递增两边的版本号。
+
+要让已经安装 Service Worker 的浏览器在主站失联时继续浏览，请在目录中填好能独立访问的 `services.api` 和 `services.images`。账号服务仍只访问原站。仅配置迁移地址时，离线页会提供新站链接。
+
+如需补齐丢失的 JS 和 CSS，可在 `services.assets` 填写独立静态站的 HTTPS 来源。把**同一次构建**输出的 `.svelte-kit/output/client/_app/immutable/` 原样发布到镜像的 `/_app/immutable/`，保留旧版文件。镜像需允许原站跨域读取，返回正确的 JavaScript 和 CSS 类型，关闭改写或二次压缩代码的功能。主站反向代理需保留 `X-Pixiviz-Build`、`X-Pixiviz-Shell` 和 CSP 响应头。只提供 `/jdc` 的目录 Worker 无需托管脚本。详见[恢复条件](migration.md#备用地址与-pwa)。
 
 ## 只部署 Worker
 

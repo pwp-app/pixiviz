@@ -3,7 +3,8 @@
   "services": {
     "api": ["https://api.example.org"],
     "images": ["https://img.example.org"],
-    "downloads": []
+    "downloads": [],
+    "assets": []
   },
   "settings": {
     "migrateFrom": ["https://old.example.org"],

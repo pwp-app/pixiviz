@@ -81,6 +81,10 @@ export class AppState {
     this.#boot = boot;
     this.mail = boot.mail;
     this.config = boot.directory;
+    if (boot.recovered) {
+      this.discovery = boot.recovered;
+      this.#last = Date.now();
+    }
   }
 
   notify(message: string) {
@@ -251,7 +255,7 @@ export class AppState {
     this.installed =
       matchMedia('(display-mode: standalone)').matches ||
       !!(navigator as Navigator & { standalone?: boolean }).standalone;
-    void this.refresh();
+    if (!this.#boot.recovered || this.config.expiresAt <= Date.now()) void this.refresh();
     void this.#worker(signal);
     void this.checkNotices();
     const wake = () => {

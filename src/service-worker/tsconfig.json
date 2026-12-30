@@ -1,5 +1,5 @@
 {
   "extends": "$app/tsconfig/service-worker",
   "compilerOptions": { "strict": true, "noEmit": true, "types": ["$app/types"] },
-  "include": ["./index.ts"]
+  "include": ["./index.ts", "./integrity.d.ts"]
 }

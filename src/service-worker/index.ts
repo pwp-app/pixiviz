@@ -5,6 +5,7 @@ import { publicPath } from '../lib/links';
 import { canStoreImageBytes, imageCacheIdentity, previewInfo } from '../lib/image-cache-guard';
 import { readBytes } from '../../core/image/format';
 import { policyHash } from '../../core/safety/version';
+import { assetIntegrity, canRecover, missingFiles, recover, recoveryPath, repairLocal } from './recovery';
 
 const prefix = 'pixiviz-v2-';
 const shell = prefix + 'shell-' + version;
@@ -13,6 +14,7 @@ const offline = '/offline';
 const pages = new Set([offline, '/history', '/collection', '/about', '/privacy', '/tos']);
 const absolute = ({ path }: { path: string }) => new URL(path, self.location.href).pathname;
 const versioned = new Set(immutable.map(absolute));
+const code = [...versioned].filter((path) => /\.(js|css)$/.test(path));
 const files = new Set([
   ...versioned,
   ...assets.map(absolute).filter((path) => /^\/(?:icons\/|favicon\.png)/.test(path)),
@@ -27,10 +29,11 @@ async function install() {
   // All HTML here is an anonymous shell. The account, search, /jdc and API
   // endpoints, artwork pages and originals never enter the service worker.
   await cache.addAll(
-    [...files, ...pages].map(
+    [...files, ...pages, recoveryPath].map(
       (path) =>
         new Request(path, {
           credentials: 'omit',
+          integrity: assetIntegrity(path),
           // Reuse hashed assets loaded by the page. HTML and icons keep their
           // names between releases and always need a fresh response.
           cache: versioned.has(path) ? 'force-cache' : 'reload',
@@ -128,14 +131,34 @@ async function navigate(request: Request, path: string) {
   }
   const timeout = new AbortController();
   const timer = setTimeout(() => timeout.abort(), pages.has(path) ? 4000 : 16000);
+  const localPage = pages.has(path);
+  const missing = localPage || canRecover(path) ? missingFiles(cache, code).catch(() => []) : undefined;
+  let result: Response | undefined;
   try {
-    const result = await fetch(request, { signal: timeout.signal });
-    if (result.status < 500) return result;
+    result = await fetch(request, { signal: timeout.signal });
+    if (result.status < 500) {
+      if (!missing || result.status !== 200 || result.redirected) return result;
+      // A newer deployment's SSR and modules must stay together, even if
+      // the previous worker is still waiting for the user to update.
+      if (result.headers.get('x-pixiviz-build') !== version) return result;
+    }
   } catch {
     /* offline */
   } finally {
     clearTimeout(timer);
   }
+  if (missing) {
+    const gaps = await repairLocal(cache, await missing);
+    if (result?.ok && !gaps.length) return result;
+    // Already cached anonymous pages can open immediately without discovery.
+    const recovered = (!localPage || gaps.length) && (await recover(cache, gaps).catch(() => undefined));
+    if (recovered) {
+      void result?.body?.cancel();
+      return recovered;
+    }
+    if (result?.ok) return result;
+  }
+  void result?.body?.cancel();
   if (pages.has(path)) {
     const hit = await cache.match(path);
     if (hit) return hit;

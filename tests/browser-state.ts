@@ -54,6 +54,9 @@ export async function initialState() {
       'DELETE FROM api_snapshots;',
       'DELETE FROM art_cards;',
       'DELETE FROM art_topics;',
+      // A denial from an earlier run outlives the snapshots. Re-seed only
+      // the synthetic ranking and recommendation IDs in this isolated D1.
+      'DELETE FROM art_withdrawals WHERE id BETWEEN 41000 AND 41023 OR id IN (42000,42001);',
       ...values.map(
         (r) =>
           'INSERT INTO api_snapshots (slot,hash,digest,body) VALUES (' +

@@ -1,5 +1,5 @@
 import { test } from '@playwright/test';
-import { createServer, request } from 'node:http';
+import { createServer, request, type ServerResponse } from 'node:http';
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 
@@ -11,6 +11,8 @@ type Origin = {
   url: string;
   stop: () => Promise<void>;
   legacyWorker: (active: boolean) => void;
+  directoryMirror: (origin: string) => void;
+  intercept: (handler: (path: string, response: ServerResponse) => boolean) => void;
 };
 
 export const pwa = test.extend<{ origin: Origin; disconnect: () => Promise<void> }>({
@@ -18,8 +20,19 @@ export const pwa = test.extend<{ origin: Origin; disconnect: () => Promise<void>
   origin: async ({}, use, info) => {
     const upstream = new URL(info.project.use.baseURL!);
     let legacy = false;
+    let mirror: string | undefined;
+    let intercept: Parameters<Origin['intercept']>[0] | undefined;
     const imageRequests: string[] = [];
+    const thumbnail = readFileSync('static/favicon.png');
     const server = createServer((req, res) => {
+      if (intercept?.(req.url || '', res)) return;
+      // SW image fetches bypass page.route. Keep the synthetic gallery on
+      // loopback so an upstream 404 cannot withdraw the test artwork.
+      if (req.url?.startsWith('/image/') && /\/410(?:[01]\d|2[0-3])_p0_/.test(req.url)) {
+        res.writeHead(200, { 'content-type': 'image/png', 'content-length': thumbnail.length });
+        res.end(thumbnail);
+        return;
+      }
       if (
         req.url &&
         /^\/image\/(?:c\/[a-z0-9_]+\/)?(?:img-master|img-original)\/img\/2026\/07\/0[12]\/10\/30\/02\/889900_p[01](?:_master1200)?\.(?:png|jpg|webp|avif)$/.test(
@@ -51,6 +64,12 @@ export const pwa = test.extend<{ origin: Origin; disconnect: () => Promise<void>
           headers: { ...req.headers, host: upstream.host },
         },
         (reply) => {
+          // Each loopback mirror gets a random port after the app was built.
+          if (mirror && req.url === '/shell') {
+            const meta = JSON.parse(String(reply.headers['x-pixiviz-shell']));
+            meta.endpoints.push(mirror + '/jdc');
+            reply.headers['x-pixiviz-shell'] = JSON.stringify(meta);
+          }
           res.writeHead(reply.statusCode!, reply.headers);
           reply.on('error', () => res.destroy()).pipe(res);
         },
@@ -75,6 +94,12 @@ export const pwa = test.extend<{ origin: Origin; disconnect: () => Promise<void>
         url: 'http://127.0.0.1:' + address.port,
         stop,
         imageRequests,
+        directoryMirror: (value) => {
+          mirror = value;
+        },
+        intercept: (handler) => {
+          intercept = handler;
+        },
         legacyWorker: (active) => {
           legacy = active;
         },

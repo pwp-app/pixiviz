@@ -234,7 +234,7 @@ test('directory projection, expiration and same-site, cross-origin PWA associati
   const raw = {
     sites: [main, old],
     ignored: 'private',
-    services: { api: ['https://api.example.org'] },
+    services: { api: ['https://api.example.org'], assets: ['https://static.example.org'] },
     settings: {
       registration: false,
       guide: 'javascript:void(0)',
@@ -245,6 +245,8 @@ test('directory projection, expiration and same-site, cross-origin PWA associati
   const dir = publicDirectory(raw, 12);
   assert.ok(!JSON.stringify(dir).includes('private'));
   assert.equal(dir.settings.registration, false);
+  assert.deepEqual(dir.services.assets, ['https://static.example.org']);
+  assert.throws(() => publicDirectory({ services: { assets: ['https://bad.example.org/app.js'] } }, 12));
   assert.equal(dir.settings.guide, '');
   assert.deepEqual(JSON.parse(JSON.stringify(parseDirectory(dir, 'pixiviz', decodeSettings))), dir);
   assert.throws(() => parseDirectory({ ...dir, expiresAt: Date.now() - 1 }, 'pixiviz', decodeSettings));

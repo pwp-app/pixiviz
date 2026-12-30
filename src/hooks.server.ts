@@ -1,6 +1,9 @@
 import type { Handle, HandleFetch } from '@sveltejs/kit/hooks';
 import '#core/safety/worker.ts';
 import { waitUntil } from 'cloudflare:workers';
+import { version } from '$app/env';
+import { getBoot } from '#lib/server/directory.ts';
+import type { ShellInfo } from '#lib/directory.ts';
 import { identifyNodeRequest } from '#core/node-headers.ts';
 import { isSearchPage, robotsDirective } from '#lib/links.ts';
 import { coverResponse } from '#lib/server/cover-response.ts';
@@ -8,6 +11,9 @@ import { nodeResponse } from '#lib/server/node-response.ts';
 
 export const handleFetch: HandleFetch = async ({ event, request, fetch }) => {
   const url = new URL(request.url);
+  if (url.origin === event.url.origin && url.pathname === '/boot') {
+    request.headers.set('user-agent', event.request.headers.get('user-agent') || '');
+  }
   const remote =
     url.origin !== event.url.origin && /^\/v1\/(?:illust|user|ugoira|search)\//.test(url.pathname);
   if (remote) identifyNodeRequest(request.headers, event.url.origin);
@@ -30,6 +36,15 @@ export const handle: Handle = async ({ event, resolve }) => {
   const headers = new Headers(response.headers);
   headers.set('referrer-policy', 'no-referrer');
   headers.set('x-content-type-options', 'nosniff');
+  if (headers.get('content-type')?.startsWith('text/html')) headers.set('x-pixiviz-build', version);
+  if (event.route.id === '/shell' && !event.isDataRequest) {
+    const { endpoints, mail, directory } = await getBoot();
+    const { revision, expiresAt } = directory;
+    const info: ShellInfo = { endpoints, mail, revision, expiresAt };
+    headers.set('x-pixiviz-shell', JSON.stringify(info));
+    headers.set('x-robots-tag', 'noindex');
+    headers.set('cache-control', 'no-store');
+  }
   const robots = robotsDirective(event.route.id);
   if (robots) headers.set('x-robots-tag', robots);
   if (
