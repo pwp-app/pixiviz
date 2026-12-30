@@ -1,4 +1,5 @@
 import { initialState } from '../tests/browser-state';
+import config from '../playwright.config';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -29,11 +30,17 @@ function run(args: string[]) {
 }
 try {
   run(['run', 'db:test']);
-  const sql = join(temp, 'initial.sql');
-  writeFileSync(sql, await initialState());
-  run(['run', 'db:query', '--', '--test', '--file', sql]);
   run(['run', 'build:test']);
-  run(['exec', '--', 'playwright', 'test', ...process.argv.slice(2)]);
+  // The search fixture is fresh for five minutes. Start each browser with
+  // a fresh database snapshot, even on a slow single-worker CI runner.
+  const args = process.argv.slice(2);
+  const runs = args.length ? [args] : config.projects!.map((project) => ['--project=' + project.name]);
+  for (const options of runs) {
+    const sql = join(temp, 'initial.sql');
+    writeFileSync(sql, await initialState());
+    run(['run', 'db:query', '--', '--test', '--file', sql]);
+    run(['exec', '--', 'playwright', 'test', ...options]);
+  }
 } finally {
   rmSync(temp, { force: true, recursive: true });
 }
