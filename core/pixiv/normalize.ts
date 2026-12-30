@@ -14,15 +14,27 @@ import {
   type UserPreview,
 } from '../contracts';
 import { Failure } from '../http';
-import { artworkId, imageUrl, illustrationUrl, portraitUrl } from '../images';
-import { filtered } from '../safety/filter';
-import { risky, restricted, hasRating } from '../safety/metadata';
+import { artworkId, imageUrl, illustrationUrl, portraitUrl, validBlurHash } from '../images';
+import { filtered, searchTerm } from '../safety/filter';
+import { risky, riskyTag, restricted, hasRating } from '../safety/metadata';
 
 export function invalidUpstream(): never {
   throw new Failure(502, 'invalid_upstream');
 }
 export function denied(): never {
   throw new Failure(403, 'filtered');
+}
+
+export function suggestions(items: unknown, field?: 'name' | 'tag_name') {
+  if (!Array.isArray(items)) return invalidUpstream();
+  const names = new Set<string>();
+  for (const item of items.slice(0, 100)) {
+    const raw = field ? record(item)[field] : item;
+    const term = typeof raw === 'string' ? searchTerm(raw) : '';
+    if (term && !riskyTag(item)) names.add(term);
+    if (names.size === 10) break;
+  }
+  return [...names];
 }
 
 function description(value: unknown) {
@@ -95,8 +107,9 @@ export function profile(value: unknown, counts?: Record<string, unknown>): Profi
   };
 }
 
-function images(id: number, value: unknown, fallback?: unknown): Images {
+function images(id: number, value: unknown, fallback?: unknown, hash?: unknown): Images {
   const row = record(value);
+  const blurhash = row.blurhash ?? hash;
   const resolve = (v: unknown) => illustrationUrl(v, id);
   const url = resolve(fallback);
   // Public search returns square crops. Ask pximg for its regular master
@@ -108,10 +121,15 @@ function images(id: number, value: unknown, fallback?: unknown): Images {
     )
     .replace(/_(?:custom|square)1200\.\w+$/, '_master1200.jpg');
   const medium = resolve(row.medium ?? row.small) || thumb || resolve(row.regular ?? row.large);
-  const large = resolve(row.large ?? row.regular) || medium.replace(/\/c\/[^/]+\//, '/');
+  // App API `large` uses `/c/600x1200_90.../img-master/`, capping landscape
+  // pieces to 600px wide. Strip the crop prefix to serve the full 1200px master.
+  const large = (resolve(row.regular ?? row.large) || medium)
+    .replace(/^https:\/\/i\.pximg\.net\/c\/[^/]+\/img-master\//, 'https://i.pximg.net/img-master/')
+    .replace(/_master1200\.webp$/i, '_master1200.jpg');
   return {
     medium,
     large,
+    ...(validBlurHash(blurhash) ? { blurhash } : {}),
     square_medium: resolve(row.square_medium ?? row.thumb) || url || undefined,
     original: resolve(row.original) || undefined,
   };
@@ -154,7 +172,7 @@ export function artwork(value: unknown, pages?: unknown, rank?: number): Artwork
     : ['manga', '1'].includes(typeCode)
       ? 'manga'
       : 'illust';
-  const image_urls = images(id, row.image_urls ?? row.urls, row.url);
+  const image_urls = images(id, row.image_urls ?? row.urls, row.url, row.blurhash);
   if (!image_urls.medium || image_urls.medium.endsWith('.zip')) return null;
   const original =
     illustrationUrl(record(row.meta_single_page).original_image_url, id) || image_urls.original;
@@ -164,7 +182,7 @@ export function artwork(value: unknown, pages?: unknown, rank?: number): Artwork
     const page = record(item);
     if (risky(page)) return denied();
     return {
-      image_urls: images(id, page.image_urls ?? page.urls),
+      image_urls: images(id, page.image_urls ?? page.urls, undefined, page.blurhash),
       width: count(page.width),
       height: count(page.height),
     };

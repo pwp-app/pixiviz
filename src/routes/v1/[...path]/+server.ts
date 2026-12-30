@@ -1,5 +1,6 @@
+import { waitUntil } from 'cloudflare:workers';
+import { edgeCache } from '#core/edge.ts';
 import { api } from '#core/pixiv/api.ts';
-import { problem, Failure } from '#core/http.ts';
 import { bindings } from '#lib/server/bindings.ts';
 import { getBoot } from '#lib/server/directory.ts';
 import { publicSource } from '#lib/server/public-node.ts';
@@ -10,7 +11,7 @@ export const GET: RequestHandler = async ({ request, url, params, getClientAddre
   const directory =
     search || (bindings.PUBLIC_NODE && params.path !== 'ping') ? (await getBoot()).directory : undefined;
   if (search && !directory?.settings.search) {
-    return problem(new Failure(503, 'search_disabled'));
+    return api(request, { ...bindings, SEARCH_DISABLED: '1' });
   }
   let address = '';
   try {
@@ -19,7 +20,11 @@ export const GET: RequestHandler = async ({ request, url, params, getClientAddre
     /* anonymous internal fetch */
   }
   const source = publicSource(bindings.PUBLIC_NODE, directory, url);
-  return api(request, source ? { ...bindings, publicSource: source } : bindings, address);
+  return api(
+    request,
+    { ...bindings, waitUntil, publicSource: source, edge: edgeCache(url.origin, waitUntil) },
+    address,
+  );
 };
 export const HEAD = GET;
 export const OPTIONS: RequestHandler = ({ request }) => api(request, bindings);

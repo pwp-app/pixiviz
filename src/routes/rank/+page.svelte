@@ -4,6 +4,8 @@
   import Right from '@lucide/svelte/icons/chevron-right';
   import RankDate from '#lib/ui/RankDate.svelte';
   import { modes } from '#core/contracts.ts';
+  import { rankingDate, rankingPath, rankingTitle } from '#lib/seo.ts';
+  import Seo from '#lib/ui/Seo.svelte';
   import Feed from '#lib/ui/Feed.svelte';
   import type { PageProps } from './$types';
 
@@ -15,16 +17,11 @@
     restore: (value) => feed?.restore(value),
   });
   const earliest = '2007-09-10';
-  const selected = $derived.by(() => {
-    const date = data.first.value?.date || data.date;
-    return /^\d{4}-\d{2}-\d{2}$/.test(date) &&
-      date >= earliest &&
-      date <= data.latest &&
-      Number.isFinite(Date.parse(date)) &&
-      new Date(date).toISOString().slice(0, 10) === date
-      ? date
-      : data.latest;
-  });
+  const requested = $derived(data.date <= data.latest ? rankingDate(data.date) : '');
+  const day = $derived(rankingDate(data.first.value?.date) || requested);
+  const selected = $derived(day && day <= data.latest ? day : data.latest);
+  const name = $derived(rankingTitle(data.mode));
+  const cover = $derived(data.first.value?.illusts[0]);
   let unit = $derived(data.mode.startsWith('week') ? '周' : data.mode === 'month' ? '月' : '天');
   function step(direction: number) {
     const date = new Date(selected);
@@ -41,10 +38,21 @@
     '/rank?mode=' + mode + (date ? '&date=' + encodeURIComponent(date) : '');
 </script>
 
-<svelte:head><title>排行榜 | {modes[data.mode]} | Pixiviz</title></svelte:head>
+<Seo
+  card={'rank/' + data.mode + (day ? '/' + day : '')}
+  imageAlt={cover && name + ' · ' + cover.user.name + '《' + cover.title + '》'}
+  title={name + (day ? ' · ' + day : '')}
+  ranking={data.first.value}
+  description={'查看' +
+    (day ? ' ' + day + ' ' : '最新') +
+    name +
+    '的入榜作品、画师和名次，也可按日期回看往期榜单。'}
+  path={rankingPath(data.mode, requested)}
+/>
 <div class="wrap">
   <div class="heading">
     <h1>排行榜</h1>
+    {#if data.first.value?.local_only}<small>本地备选</small>{/if}
     <div class="dates">
       {#if step(-1) >= earliest}
         <a class="icon" aria-label={'上一' + unit} href={link(data.mode, step(-1))}><Left size={19} /></a>

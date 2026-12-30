@@ -52,6 +52,7 @@ async function get(endpoint: string, expected = 200) {
     Math.round(performance.now() - start) + 'ms',
     result.headers.get('x-pixiviz-source') || '',
     result.headers.get('x-pixiviz-cache') || '',
+    result.headers.get('x-pixiviz-edge') || result.headers.get('cf-cache-status') || '',
   );
   if (result.status !== expected) {
     const path = new URL(endpoint).pathname.split('/').slice(0, 4).join('/');
@@ -118,7 +119,7 @@ async function call<R extends Route>(route: R, params: Record<string, string> = 
   assert.ok(data);
   if ('illusts' in data) assert.equal(data.illusts.length, raw.illusts.length);
   if (route.includes('search')) assert.match(result.headers.get('cache-control') || '', /no-store/);
-  return { data: data as Responses[R], cache };
+  return { data: data as Responses[R], cache, cdnHit: result.headers.get('cf-cache-status') === 'HIT' };
 }
 assert.equal((await (await get(api + '/v1/ping')).json()).pong, 1);
 assert.ok((await (await get(images + '/image/health')).json()).ok);
@@ -128,7 +129,7 @@ if (values.split) {
 }
 if (values.site) {
   // /jdc can fall back to a default directory during a D1 outage.
-  // The announcement feed also exercises the most recent database migration.
+  // Check the independent public feed as well as the directory.
   const feed = await (await get(api + '/announcements')).json();
   assert.ok(Array.isArray(feed.announcements));
   const envelope = await (await get(api + '/jdc')).json();
@@ -155,11 +156,14 @@ const first = await call('illust/detail', { id });
 const { illust } = first.data;
 assert.equal(illust.id, Number(id));
 const again = await call('illust/detail', { id });
-assert.equal(
-  again.cache,
-  first.cache === 'off' ? 'off' : 'hit',
-  'Unexpected cache state on repeated detail request',
-);
+// A CDN hit replays the fill's origin headers, which may still say "miss".
+if (!again.cdnHit) {
+  assert.ok(
+    again.cache === (first.cache === 'off' ? 'off' : 'hit') ||
+      (first.cache === 'budget' && again.cache === 'budget'),
+    'Unexpected cache state on repeated detail request',
+  );
+}
 if (values.site && values.id) await checkPage(id);
 const file = await get(images + '/image' + imagePath(illust.image_urls.large));
 assert.match(file.headers.get('content-type') || '', /^image\/(jpeg|png|webp|avif|gif)/);

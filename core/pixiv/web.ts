@@ -1,8 +1,8 @@
 import { array, isObject, plain, positive, record, type Mode } from '../contracts';
 import { Failure, type ReadOptions } from '../http';
-import { animation, artwork, denied, gallery, invalidUpstream, profile } from './normalize';
+import { animation, artwork, denied, gallery, invalidUpstream, profile, suggestions } from './normalize';
 import { type Query } from './query';
-import { riskyTag, restricted } from '../safety/metadata';
+import { risky, restricted } from '../safety/metadata';
 import { getJson, type Result } from './upstream';
 
 const webModes: Record<Mode, string> = {
@@ -58,7 +58,75 @@ export async function fetchWeb(q: Query, env: ReadOptions): Promise<Result> {
         p: String(page),
         content: ['day', 'week', 'month', 'week_rookie'].includes(mode) ? 'illust' : '',
       });
-      const data = gallery(result.contents, !!result.next, (page - 1) * 50, asDate(result.date), rejected);
+      if (!Array.isArray(result.contents)) return invalidUpstream();
+      let contents: unknown[] = result.contents;
+      // Public ranking.php omits sanity_level (sl), captions and visibility
+      // flags, so suggestive (sl 4/6) or unlisted works would otherwise pass
+      // ranking and fail with 403 filtered on detail. Batch-check summaries.
+      const unverified = contents.slice(0, 100).flatMap((entry) => {
+        if (!isObject(entry)) return [];
+        const workId = positive(entry.illust_id ?? entry.id);
+        if (!workId) return [];
+        if (risky(entry)) {
+          rejected.push(workId);
+          return [];
+        }
+        return entry.sl == null && entry.sanity_level == null && entry.sanityLevel == null
+          ? [String(workId)]
+          : [];
+      });
+      if (unverified.length) {
+        const uniqueIds = [...new Set(unverified)];
+        const batches = [];
+        for (let i = 0; i < uniqueIds.length; i += 25) {
+          batches.push(ajax('illust/recommend/illusts', { 'illust_ids[]': uniqueIds.slice(i, i + 25) }));
+        }
+        const byId = new Map<number, Record<string, unknown>>();
+        for (const rawBatch of await Promise.all(batches)) {
+          const summaries = record(rawBatch);
+          if (!Array.isArray(summaries.illusts)) return invalidUpstream();
+          for (const summary of summaries.illusts) {
+            if (!isObject(summary)) continue;
+            const summaryId = positive(summary.id ?? summary.illust_id);
+            if (summaryId) byId.set(summaryId, summary);
+          }
+        }
+        contents = contents.slice(0, 100).flatMap((entry, idx) => {
+          if (!isObject(entry)) return [entry];
+          const workId = positive(entry.illust_id ?? entry.id);
+          if (!workId || entry.sl != null || entry.sanity_level != null || entry.sanityLevel != null) {
+            return [entry];
+          }
+          if (risky(entry)) {
+            rejected.push(workId);
+            return [];
+          }
+          const detail = byId.get(workId);
+          if (!detail) return [];
+          if (risky(detail)) {
+            rejected.push(workId);
+            return [];
+          }
+          const mergedTags = [
+            ...array(record(entry.tags).tags ?? entry.tags),
+            ...array(record(detail.tags).tags ?? detail.tags),
+          ];
+          return [
+            {
+              ...entry,
+              ...detail,
+              illust_id: workId,
+              rank: positive(entry.rank) || (page - 1) * 50 + idx + 1,
+              view_count: entry.view_count ?? detail.viewCount,
+              rating_count: entry.rating_count ?? detail.likeCount,
+              illust_upload_timestamp: entry.illust_upload_timestamp,
+              illust_content_type: entry.illust_content_type,
+              tags: mergedTags,
+            },
+          ];
+        });
+      }
+      const data = gallery(contents, !!result.next, (page - 1) * 50, asDate(result.date), rejected);
       return { data, source, rejected };
     }
     case 'illust/search': {
@@ -167,11 +235,7 @@ export async function fetchWeb(q: Query, env: ReadOptions): Promise<Result> {
     }
     case 'search/suggestions': {
       const result = await get('rpc/cps.php', { keyword: word, lang: 'zh' });
-      if (!Array.isArray(result.candidates)) return invalidUpstream();
-      const names = result.candidates
-        .filter((row) => !riskyTag(row))
-        .map((row) => plain(record(row).tag_name, 100));
-      return { data: [...new Set(names.filter(Boolean))].slice(0, 10), source };
+      return { data: suggestions(result.candidates, 'tag_name'), source };
     }
   }
 }

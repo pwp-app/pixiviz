@@ -52,6 +52,9 @@ function card(item: Artwork) {
     width: item.width,
     height: item.height,
     illust_ai_type: item.illust_ai_type,
+    total_bookmarks: item.total_bookmarks,
+    total_view: item.total_view,
+    total_likes: item.total_likes,
     tags: tags.slice(0, 12).map(({ name }) => ({ name })),
     caption: '',
     image_urls: { medium: image_urls.medium, large: image_urls.large },
@@ -169,6 +172,42 @@ function decode(row: { card: string; id: number }) {
   } catch {
     /* invalid or old rows are omitted */
   }
+}
+
+// Recover the original order even when the corresponding full versions
+// are spread across more packs than the R2 read budget permits.
+export async function recentCards(db: Database, policy: string, ids: number[]) {
+  const time = now();
+  const { results } = await db
+    .prepare(
+      'SELECT id,card FROM art_cards WHERE slot IN (SELECT value%16384 FROM json_each(?)) ' +
+        'AND policy=? AND checked BETWEEN ? AND ? AND card IS NOT NULL',
+    )
+    .bind(JSON.stringify(ids), policy, time - lifetime, time)
+    .all<{ id: number; card: string }>();
+  const wanted = new Set(ids);
+  return results
+    .filter((row) => wanted.has(row.id))
+    .map(decode)
+    .filter((item): item is Artwork => !!item);
+}
+
+// Only used during an outage with no usable ranking. Sample a bounded
+// number of primary-key slots. Do not sort or scan the entire catalog.
+export async function popular(db: Database, policy: string) {
+  const time = now();
+  const { results } = await db
+    .prepare('SELECT id,card,policy,checked FROM art_cards ORDER BY slot DESC LIMIT 128')
+    .bind()
+    .all<{ card: string; id: number; policy: string; checked: number }>();
+  const score = (item: Artwork) =>
+    (item.total_bookmarks || 0) * 5 + (item.total_likes || 0) * 2 + (item.total_view || 0) / 100;
+  return results
+    .filter((row) => row.policy === policy && row.checked <= time && row.checked > time - lifetime)
+    .map(decode)
+    .filter((item): item is Artwork => item?.type === 'illust')
+    .sort((a, b) => score(b) - score(a) || b.id - a.id)
+    .slice(0, 30);
 }
 
 export async function recommend(db: Database, policy: string, id: number) {

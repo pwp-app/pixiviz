@@ -8,6 +8,9 @@ async function shortlist(response: Response) {
   if (!response.ok) return response;
   const data = (await response.json()) as Gallery;
   const headers = new Headers({ 'cache-control': 'no-store' });
+  if (response.headers.get('x-pixiviz-cache') === 'stale') headers.set('x-pixiviz-cache', 'stale');
+  if (response.headers.get('x-pixiviz-review') === 'local-only')
+    headers.set('x-pixiviz-review', 'local-only');
   const cors = response.headers.get('access-control-allow-origin');
   if (cors) headers.set('access-control-allow-origin', cors);
   return Response.json({ illusts: covers(data.illusts), has_more: false }, { headers });

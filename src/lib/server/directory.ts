@@ -1,11 +1,22 @@
+import { waitUntil } from 'cloudflare:workers';
+import { edgeCache } from '#core/edge.ts';
 import { configured } from './email';
 import { origins } from '#jindan';
-import { publicDirectory, type Boot } from '#lib/directory.ts';
+import { publicDirectory, type Boot, type Site } from '#lib/directory.ts';
+import type { Database } from '#core/pixiv/token.ts';
 import { bindings } from './bindings';
 
-type Row = { revision: number; payload: string; ends_at: number | null };
+type Row = { revision: number; payload: string | null; ends_at: number | null };
+type CachedConfig = { revision: number; endsAt: number | null; site: Site };
 
-export async function getBoot(): Promise<Boot> {
+export function siteOrigin(site: Site, url: URL) {
+  return site.sites[0] || bindings.SITE_ORIGIN || url.origin;
+}
+
+const parsedByDb = new WeakMap<Database, CachedConfig>();
+const inflightByDb = new WeakMap<Database, Promise<Boot>>();
+
+async function loadBoot(db: Database | undefined): Promise<Boot> {
   const endpoints = ['/jdc'];
   try {
     const urls = origins(
@@ -24,22 +35,87 @@ export async function getBoot(): Promise<Boot> {
   } catch {
     console.warn('Invalid PUBLIC_DIRECTORY');
   }
-  try {
-    const row = await bindings.DB?.prepare(
-      'SELECT revision,payload,ends_at FROM site_config WHERE starts_at<=unixepoch() ' +
-        'AND (ends_at IS NULL OR ends_at>unixepoch()) ORDER BY revision DESC LIMIT 1',
-    )
-      .bind()
-      .first<Row>();
-    if (row)
-      directory = publicDirectory(
-        JSON.parse(row.payload),
-        row.revision,
-        row.ends_at ? row.ends_at * 1000 : undefined,
-      );
-  } catch {
-    /* The public site is still usable on a first boot or a D1 outage. */
+  if (db) {
+    try {
+      const previous = parsedByDb.get(db);
+      const row = await db
+        .prepare(
+          'SELECT revision, ends_at, ' +
+            'CASE WHEN revision = ? AND ends_at IS ? THEN NULL ELSE payload END AS payload ' +
+            'FROM site_config WHERE starts_at<=unixepoch() ' +
+            'AND (ends_at IS NULL OR ends_at>unixepoch()) ORDER BY revision DESC LIMIT 1',
+        )
+        .bind(previous?.revision ?? -1, previous?.endsAt ?? null)
+        .first<Row>();
+      if (row) {
+        if (
+          row.payload === null &&
+          previous &&
+          previous.revision === row.revision &&
+          previous.endsAt === row.ends_at &&
+          previous.site.expiresAt > Date.now()
+        ) {
+          directory = structuredClone(previous.site);
+        } else {
+          const text =
+            row.payload ??
+            (
+              await db
+                .prepare('SELECT payload FROM site_config WHERE revision=?')
+                .bind(row.revision)
+                .first<{ payload: string }>()
+            )?.payload;
+          if (text) {
+            directory = publicDirectory(
+              JSON.parse(text),
+              row.revision,
+              row.ends_at ? row.ends_at * 1000 : undefined,
+            );
+            parsedByDb.set(db, {
+              revision: row.revision,
+              endsAt: row.ends_at,
+              site: structuredClone(directory),
+            });
+          }
+        }
+      }
+    } catch {
+      /* The public site is still usable on a first boot or a D1 outage. */
+    }
   }
   if (bindings.SEARCH_DISABLED === '1') directory.settings.search = false;
   return { directory, endpoints, mail: configured(bindings) };
+}
+
+export function getBoot(): Promise<Boot> {
+  const db = bindings.DB;
+  if (!db) return loadBoot(undefined);
+  const active = inflightByDb.get(db);
+  if (active) return active.then((boot) => structuredClone(boot));
+  const pending = loadBoot(db).finally(() => {
+    inflightByDb.delete(db);
+  });
+  inflightByDb.set(db, pending);
+  return pending.then((boot) => structuredClone(boot));
+}
+
+// Only the public manifest and directory endpoints may tolerate a short
+// delay. Server-side node grants, registration and search always use getBoot.
+export async function publishedDirectory(url: URL) {
+  const edge = edgeCache(url.origin, waitUntil);
+  const key = 'directory/' + (bindings.SEARCH_DISABLED === '1' ? 'limited' : 'default');
+  const hit = await edge?.get(key);
+  if (hit) {
+    try {
+      const site: Site = await hit.json();
+      if (site.expiresAt > Date.now()) return site;
+    } catch {
+      // Rebuild the public projection.
+    }
+  }
+  const { directory } = await getBoot();
+  if (directory.revision > 0) {
+    edge?.put(key, JSON.stringify(directory), Math.min(30, (directory.expiresAt - Date.now()) / 1000));
+  }
+  return directory;
 }

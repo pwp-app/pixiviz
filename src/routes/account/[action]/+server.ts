@@ -1,3 +1,5 @@
+import { waitUntil } from 'cloudflare:workers';
+import { edgeCache } from '#core/edge.ts';
 import type { RequestHandler } from './$types';
 import { bindings } from '#lib/server/bindings.ts';
 import { getBoot } from '#lib/server/directory.ts';
@@ -7,7 +9,7 @@ const handler: RequestHandler = async ({ cookies, url, request, getClientAddress
   const secure = url.protocol === 'https:';
   const name = cookieName(url);
   const { directory } = await getBoot();
-  return accountApi(
+  const result = await accountApi(
     {
       action: params.action,
       request,
@@ -32,6 +34,10 @@ const handler: RequestHandler = async ({ cookies, url, request, getClientAddress
     directory.settings,
     bindings,
   );
+  if (result.ok && params.action === 'announcements' && request.method === 'POST') {
+    await edgeCache(url.origin, waitUntil)?.delete('announcements');
+  }
+  return result;
 };
 export const POST = handler;
 export const GET = handler;

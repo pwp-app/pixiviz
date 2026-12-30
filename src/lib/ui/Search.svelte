@@ -14,15 +14,15 @@
   let artist = $state(false);
   let root: HTMLElement;
   $effect(() => {
-    query = page.params.keyword || '';
-    artist = page.url.pathname.startsWith('/usearch/');
+    query = page.data.keyword || '';
+    artist = page.route.id === '/usearch/[keyword]';
   });
   function submit(input: string) {
     const path = target(input, artist);
     if (!path) return;
     root.querySelector<HTMLInputElement>('input:not([readonly])')?.blur();
     app.panel = null;
-    void goto(path);
+    void goto(path, { invalidateAll: path === page.url.pathname + page.url.search });
   }
   async function suggestions(keyword: string, signal: AbortSignal) {
     if (artist || /^\d+$|^https?:/i.test(keyword)) return [];

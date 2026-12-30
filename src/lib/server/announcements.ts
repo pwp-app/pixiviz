@@ -1,3 +1,4 @@
+import type { EdgeCache } from '#core/edge.ts';
 import { createHash } from 'node:crypto';
 import { isObject } from '#core/contracts.ts';
 import { Failure, problem } from '#core/http.ts';
@@ -102,20 +103,27 @@ export async function manageAnnouncements(
 
 // This public feed is deliberately independent from the monotonic Jindan
 // directory. Changes here never publish a site revision or invalidate mirrors.
-export async function publicAnnouncements(db: Database | undefined, request: Request) {
+export async function publicAnnouncements(db: Database | undefined, request: Request, edge?: EdgeCache) {
   try {
-    const live = db
-      ? (
-          await db
-            .prepare(
-              "SELECT 'post:' || id || ':' || revision AS id,title,content,footer,expires FROM announcements " +
-                'WHERE published=1 AND (expires=0 OR expires>?) ORDER BY updated DESC,id LIMIT 10',
-            )
-            .bind(Date.now())
-            .all<Notice>()
-        ).results
-      : [];
-    const data = JSON.stringify({ announcements: live });
+    const hit = await edge?.get('announcements');
+    const cached = hit && (await hit.text().catch(() => undefined));
+    const live =
+      !cached && db
+        ? (
+            await db
+              .prepare(
+                "SELECT 'post:' || id || ':' || revision AS id,title,content,footer,expires FROM announcements " +
+                  'WHERE published=1 AND (expires=0 OR expires>?) ORDER BY updated DESC,id LIMIT 10',
+              )
+              .bind(Date.now())
+              .all<Notice>()
+          ).results
+        : [];
+    const data = cached || JSON.stringify({ announcements: live });
+    if (!cached && db) {
+      const expires = Math.min(...live.map((n) => n.expires || Infinity));
+      edge?.put('announcements', data, Math.min(15, (expires - Date.now()) / 1000));
+    }
     const etag = '"' + createHash('sha256').update(data).digest('hex') + '"';
     const headers = {
       etag,

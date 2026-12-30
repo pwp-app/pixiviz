@@ -3,7 +3,6 @@ import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import { emptyLibrary, applyChange, type Change, type Library } from '#lib/library.ts';
 import { unsealKey, decrypt, encrypt, encryptedLength, MAX_LIBRARY_LENGTH } from './crypto';
 import { parseLibrary } from '#lib/library.ts';
-import { readLocalLegacy, eraseLocalLegacy } from './legacy';
 import type { EraseTarget, Role } from '#lib/identity.ts';
 import type { Announcement, AnnouncementCommand } from '#lib/directory.ts';
 
@@ -99,12 +98,22 @@ export class Storage {
   }
 
   async connect(refresh: () => void) {
-    await prepareFilter();
-    this.#db = await openDB<Store>('pixiviz-v2', 1, {
-      upgrade(db) {
-        db.createObjectStore('profile');
-      },
-    });
+    const [, db] = await Promise.all([
+      prepareFilter(),
+      openDB<Store>('pixiviz-v2', 1, {
+        upgrade(db) {
+          db.createObjectStore('profile');
+        },
+        blocking: (_current, _blocked, event) => {
+          (event.target as IDBDatabase | null)?.close();
+          this.#db = undefined;
+        },
+        terminated: () => {
+          this.#db = undefined;
+        },
+      }),
+    ]);
+    this.#db = db;
     if (typeof BroadcastChannel !== 'undefined') {
       this.#channel = new BroadcastChannel('pixiviz:2');
       this.#channel.onmessage = refresh;
@@ -120,10 +129,12 @@ export class Storage {
     if (value.account?.device !== this.#unlocked?.device) this.#unlocked = undefined;
     return value;
   }
-  async migrate() {
-    if ((await this.latest()).migrated) return;
+  async migrate(): Promise<Vault> {
+    const current = await this.latest();
+    if (current.migrated) return current;
+    const { readLocalLegacy } = await import('./legacy');
     const legacy = await readLocalLegacy();
-    await this.update((state) => {
+    return this.update((state) => {
       if (!state.migrated && legacy) state.guest = applyChange(state.guest, { kind: 'merge', data: legacy });
       state.migrated = true;
     });
@@ -207,7 +218,10 @@ export class Storage {
 
   async clearGuest(account: Account | undefined, legacy: boolean) {
     ensureDevice(await this.latest(), account);
-    if (legacy) await eraseLocalLegacy();
+    if (legacy) {
+      const { eraseLocalLegacy } = await import('./legacy');
+      await eraseLocalLegacy();
+    }
     return this.update((state) => {
       ensureDevice(state, account);
       state.guest = emptyLibrary();

@@ -48,7 +48,14 @@ export async function mediaVerdict(env: ApiEnv, id: number, path: string) {
   const q = parseQuery(new URL('https://pixiviz.invalid/v1/' + route + '?id=' + id));
   const result = await query(q, env);
   if (result.headers.get('x-pixiviz-cache') === 'stale') throw new Failure(503, 'upstream_unavailable');
-  if (matches(await result.json(), id, path)) return true;
+  if (matches(await result.json(), id, path)) {
+    if (
+      result.headers.get('x-pixiviz-review') === 'local-only' ||
+      result.headers.get('x-pixiviz-cache') === 'write-failed'
+    )
+      return 'local-only' as const;
+    return true;
+  }
   // An unknown path is specific to this request. Returning false would
   // block the entire work, including its legitimate pages.
   throw new Failure(403, 'invalid_image');

@@ -8,6 +8,7 @@
   import type { Announcement, AnnouncementCommand } from '#lib/directory.ts';
   import { explain } from '#lib/client/errors.ts';
   import Picker from '#lib/ui/Picker.svelte';
+  import Seo from '#lib/ui/Seo.svelte';
   import Empty from '#lib/ui/Empty.svelte';
 
   const app = context();
@@ -139,7 +140,7 @@
   });
 </script>
 
-<svelte:head><title>公告管理 | Pixiviz</title><meta name="robots" content="noindex,nofollow" /></svelte:head>
+<Seo card="admin" description="Pixiviz 管理员登录后可管理站点公告。" />
 
 <div class="wrap">
   <div class="heading">

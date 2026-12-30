@@ -1,9 +1,7 @@
-import type { Users } from '#core/contracts.ts';
 import type { Tile } from '#lib/library.ts';
 
 // SvelteKit persists snapshots into sessionStorage. Only serialize an opaque
-// handle there. Large lists, search results and keywords stay in this tab's
-// memory and expire quickly, including after a history navigation.
+// handle there. Search pages always reload through the current review policy.
 export class NavigationCache<T> {
   #entries = new Map<string, { value: T; expires: number; size: number }>();
   constructor(private readonly maxSize: number) {}
@@ -34,4 +32,3 @@ export class NavigationCache<T> {
 }
 
 export const feeds = new NavigationCache<{ items: Tile[]; current: number; more: boolean }>(6400);
-export const authors = new NavigationCache<{ active: string; pages: Users[] }>(800);

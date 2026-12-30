@@ -289,3 +289,50 @@ test('requesting animation metadata for a still must not withdraw the artwork', 
   assert.equal((await api(local('/v1/ugoira/meta?id=744'), env)).status, 404);
   assert.equal((await api(local('/v1/illust/detail?id=744'), env)).status, 200);
 });
+
+test('memoized D1 snapshots still honor fresh withdrawals and purge corrupted rows', async (t) => {
+  const { DB, sqlite } = database(t);
+  let upstreamCalls = 0;
+  const env: ApiEnv = {
+    DB,
+    PIXIV_MODE: 'web',
+    DECISION_MODE: 'off',
+    request: mock((url) => {
+      upstreamCalls++;
+      if (url.pathname === '/ranking.php') {
+        return Response.json({
+          date: '20261210',
+          contents: [art(9101, { sanity_level: 2 }), art(9102, { sanity_level: 2 })],
+        });
+      }
+      return Response.json({ body: { illusts: [art(9101), art(9102)] } });
+    }),
+  };
+  const rankReq = local('/v1/illust/rank?mode=day');
+  assert.equal((await api(rankReq, env)).headers.get('x-pixiviz-cache'), 'miss');
+  const hit1 = await api(rankReq, env);
+  assert.equal(hit1.headers.get('x-pixiviz-cache'), 'hit');
+  assert.deepEqual(
+    (await hit1.json()).illusts.map((w: { id: number }) => w.id),
+    [9101, 9102],
+  );
+  // Withdrawing an item must filter memoized D1 snapshot reads without mutating the cached template.
+  await withdraw(DB, [9101]);
+  const hit2 = await api(rankReq, env);
+  assert.equal(hit2.headers.get('x-pixiviz-cache'), 'hit');
+  assert.deepEqual(
+    (await hit2.json()).illusts.map((w: { id: number }) => w.id),
+    [9102],
+  );
+  assert.equal(upstreamCalls, 1);
+
+  // Corrupted binary snapshot rows are purged and recovered from upstream.
+  sqlite.exec("UPDATE api_snapshots SET body=X'000102'");
+  const recovered = await api(rankReq, env);
+  assert.equal(recovered.headers.get('x-pixiviz-cache'), 'miss');
+  assert.equal(upstreamCalls, 2);
+  assert.deepEqual(
+    (await recovered.json()).illusts.map((w: { id: number }) => w.id),
+    [9102],
+  );
+});

@@ -1,6 +1,17 @@
+import { searchTerm } from '#core/safety/filter.ts';
+
+export function isSearchPage(route: string | null) {
+  return route === '/search/[keyword]' || route === '/usearch/[keyword]';
+}
+
+// Crawlers must be able to fetch these pages to see the noindex directive.
+export function robotsDirective(route: string | null) {
+  return route === '/artist/[id]' || route === '/pic/[id]' || isSearchPage(route) ? 'noindex' : undefined;
+}
+
 export function target(input: string, artist = false) {
-  const query = input.trim().slice(0, 100);
-  if (!query || query === '.' || query === '..') return '';
+  const query = searchTerm(input);
+  if (!query) return '';
   const url = query.match(
     /https?:\/\/(?:www\.)?pixiv\.net\/(?:[a-z]{2}\/)?(artworks|users)\/([1-9]\d{0,14})(?=\D|$)/i,
   );
@@ -28,5 +39,7 @@ export function numberText(n: number) {
 // this allow-list. Search terms may live in the path. Never copy them, raw
 // query strings or URL fragments to a replacement site.
 export function publicPath(path: string | null) {
-  return path && /^\/(?:rank|history|collection|(?:pic|artist)\/[1-9]\d{0,14})?$/.test(path) ? path : '/';
+  return path && /^\/(?:rank|history|collection|about|privacy|tos|(?:pic|artist)\/[1-9]\d{0,14})?$/.test(path)
+    ? path
+    : '/';
 }

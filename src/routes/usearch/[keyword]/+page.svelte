@@ -1,11 +1,10 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
-  import { snapshot } from '$app/navigation';
   import type { Users } from '#core/contracts.ts';
-  import { authors as searches } from '#lib/client/back.ts';
   import { call } from '#lib/api.ts';
   import { context } from '#lib/client/site.svelte.ts';
   import Results from '#lib/ui/Results.svelte';
+  import Seo from '#lib/ui/Seo.svelte';
   import Avatar from '#lib/ui/Avatar.svelte';
   import Picture from '#lib/ui/Picture.svelte';
   import Empty from '#lib/ui/Empty.svelte';
@@ -33,21 +32,6 @@
     if (active !== data.keyword) reset();
   });
   onDestroy(() => request?.abort());
-  snapshot({
-    id: 'usearch-feed',
-    capture: () =>
-      searches.save(
-        { active, pages },
-        pages.reduce((sum, page) => sum + page.user_previews.length, 0),
-      ),
-    restore: (key) => {
-      const s = searches.take(key);
-      if (s && !data.first.error && s.active === data.keyword) {
-        active = s.active;
-        pages = s.pages;
-      }
-    },
-  });
   async function next() {
     if (loading) return;
     loading = true;
@@ -61,6 +45,7 @@
         { keyword: data.keyword, page: pages.length + 2 },
         current.signal,
       );
+      if (current.signal.aborted) return;
       if (batch.value) pages = [...pages, batch.value];
       else error = batch.error;
     } catch {
@@ -82,14 +67,13 @@
   });
 </script>
 
-<svelte:head>
-  <title>{data.first.error ? '画师搜索' : data.keyword + ' 相关画师'} | Pixiviz</title><meta
-    name="robots"
-    content="noindex"
-  />
-</svelte:head>
+<Seo
+  card="usearch"
+  tabTitle={data.first.error ? undefined : data.keyword + ' 相关画师'}
+  description="通过名称、画师 ID 或主页链接查找画师，浏览他们公开的插画与漫画。"
+/>
 <div class="wrap">
-  {#if data.first.error === 'filtered'}<h1 class="heading">画师搜索</h1>
+  {#if data.first.error}<h1 class="heading">画师搜索</h1>
   {:else}<Results keyword={data.keyword} artist />{/if}
   {#if data.first.value?.local_only}
     <p class="scope muted">当前按名称开头查找本站近期收录的画师。也可以直接输入画师 ID 或主页链接。</p>
@@ -108,9 +92,9 @@
             </div>
           </a>
           <div class="previews">
-            {#each illusts as item (item.id)}
-              <a href={'/pic/' + item.id} aria-label={item.title}>
-                <Picture src={item.image_urls.medium} alt={item.title} />
+            {#each illusts.filter((work) => !app.isBlocked(work.id)) as item (item.id)}
+              <a data-art-id={item.id} href={'/pic/' + item.id} aria-label={item.title}>
+                <Picture src={item.image_urls.medium} alt={item.title} blurhash={item.image_urls.blurhash} />
               </a>
             {/each}
           </div>

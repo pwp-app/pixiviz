@@ -1,18 +1,42 @@
 import { test } from '@playwright/test';
 import { createServer, request } from 'node:http';
 import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
 
 // Some engines still allow fetch() inside a service worker after setOffline.
 // Give each test its own loopback origin and stop it at the network boundary.
 // Other tests and the Cloudflare emulator remain available.
-type Origin = { url: string; stop: () => Promise<void>; legacyWorker: (active: boolean) => void };
+type Origin = {
+  imageRequests: string[];
+  url: string;
+  stop: () => Promise<void>;
+  legacyWorker: (active: boolean) => void;
+};
 
 export const pwa = test.extend<{ origin: Origin; disconnect: () => Promise<void> }>({
   serviceWorkers: 'allow',
   origin: async ({}, use, info) => {
     const upstream = new URL(info.project.use.baseURL!);
     let legacy = false;
+    const imageRequests: string[] = [];
     const server = createServer((req, res) => {
+      if (
+        req.url &&
+        /^\/image\/(?:c\/[a-z0-9_]+\/)?(?:img-master|img-original)\/img\/2026\/07\/0[12]\/10\/30\/02\/889900_p[01](?:_master1200)?\.(?:png|jpg|webp|avif)$/.test(
+          req.url,
+        )
+      ) {
+        imageRequests.push(req.url);
+        const size = req.url.includes('/07/02/') ? 512 : 192;
+        const bytes = readFileSync('static/icons/android-chrome-' + size + 'x' + size + '.png');
+        res.writeHead(200, {
+          'Content-Type': 'image/png',
+          'Content-Length': bytes.length,
+          'Cache-Control': 'public, max-age=300',
+        });
+        setTimeout(() => res.end(bytes), 50);
+        return;
+      }
       if (legacy && req.url === '/service-worker.js') {
         res.writeHead(200, { 'Content-Type': 'application/javascript', 'Cache-Control': 'no-store' });
         res.end("self.addEventListener('activate', event => event.waitUntil(self.clients.claim()))");
@@ -50,6 +74,7 @@ export const pwa = test.extend<{ origin: Origin; disconnect: () => Promise<void>
       await use({
         url: 'http://127.0.0.1:' + address.port,
         stop,
+        imageRequests,
         legacyWorker: (active) => {
           legacy = active;
         },

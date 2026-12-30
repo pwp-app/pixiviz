@@ -185,6 +185,11 @@ test('only public health paths, two concurrent requests, separate API ranking an
   assert.deepEqual(nodes(site, 'downloads', 'local', checks), ['', a, b]);
   assert.equal(healthChecks, undefined);
   assert.deepEqual(nodes(site, 'api'), [a, b]);
+  const archived = { ...site, viaSite: a };
+  assert.deepEqual(nodes(archived, 'api', '', checks), ['', b]);
+  assert.deepEqual(nodes(archived, 'api', a, checks), [a, b]);
+  assert.deepEqual(nodes(archived, 'images', '', checks), [a, b]);
+  assert.deepEqual(nodes({ ...site, viaSite: 'https://revoked.example' }, 'api', '', checks), [b, a]);
 });
 
 test('single nodes, manual choices, disabled probes, maintenance and expired directories are quiet', async () => {

@@ -35,7 +35,8 @@ export function problem(error: unknown) {
 export interface ReadOptions {
   ALLOWED_ORIGINS?: string;
   request?: typeof fetch;
-  mediaVerdict?: (id: number, path: string) => Promise<boolean | undefined>;
+  mediaVerdict?: (id: number, path: string) => Promise<boolean | 'local-only' | undefined>;
+  onDeny?: (id: number) => Promise<void> | void;
 }
 
 export async function readOnly(request: Request, env: ReadOptions, handler: (url: URL) => Promise<Response>) {
@@ -72,7 +73,7 @@ export async function readOnly(request: Request, env: ReadOptions, handler: (url
   }
   response.headers.set(
     'access-control-expose-headers',
-    'X-Pixiviz-Source, X-Pixiviz-Cache, Retry-After, Content-Range, ETag',
+    'X-Pixiviz-Source, X-Pixiviz-Cache, X-Pixiviz-Edge, X-Pixiviz-Review, Retry-After, Content-Range, ETag',
   );
   response.headers.set('x-content-type-options', 'nosniff');
   if (request.method === 'HEAD') return new Response(null, response);

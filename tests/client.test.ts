@@ -9,6 +9,22 @@ import { parseBackup, planImport } from '../src/lib/library-import';
 import { NavigationCache } from '../src/lib/client/back';
 import { download, filename } from '../src/lib/client/media';
 import { target, dateString } from '../src/lib/links';
+import { planTransition } from '../src/lib/client/transitions';
+import {
+  canCacheResponse,
+  enableApiCache,
+  probeImageDenial,
+  readApiCache,
+  readSwrApiCache,
+  resetApiCache,
+  suppressWork,
+  writeApiCache,
+} from '../src/lib/client/api-cache';
+import {
+  canStoreImageBytes,
+  hasValidImageSignature,
+  isCacheableImagePath,
+} from '../src/lib/image-cache-guard';
 import { decodeSettings, publicDirectory } from '../src/lib/directory';
 import { originsForMigration } from '../src/lib/server/migration';
 import { costs, example } from '../scripts/storage-cost';
@@ -198,6 +214,8 @@ test('links, Japan ranking date, safe filenames and failover limits', async (t) 
   assert.equal(target('https://pixiv.net/users/50'), '/artist/50');
   assert.equal(target('102', true), '/artist/102');
   assert.equal(target('天/空'), '/search/' + encodeURIComponent('天/空'));
+  for (const word of ['\u200b', 'a\u202eb', 'x'.repeat(101), 'x'.repeat(99) + '🌊', 'x\ud800'])
+    assert.equal(target(word), '');
   assert.equal(dateString('2025-12-31T18:00:00Z'), '2026 年 1 月 1 日');
   const item = art(5, { title: '../test/name' });
   const name = filename(item, { singleFileName: '{title}_{id}', multiFileName: '{id}_{index}' });
@@ -249,4 +267,228 @@ test('cost comparison accounts for included usage, R2 rounding and D1 capacity',
   assert.equal(costs({ ...low, 'd1-gb': 6 }).choice, 'r2');
   assert.equal(costs({ ...low, 'd1-gb': 10 }).choice, 'split-or-r2');
   assert.throws(() => costs({ ...low, gets: -1 }));
+});
+
+test('page transition planner distinguishes tabs, hierarchy depth, filters, shallow state and shared artworks', () => {
+  const go = (from: string, to: string, extra: Partial<Parameters<typeof planTransition>[0]> = {}) =>
+    planTransition({
+      from: new URL('https://pixiviz.test' + from),
+      to: new URL('https://pixiviz.test' + to),
+      type: 'link',
+      shallow: false,
+      willUnload: false,
+      ...extra,
+    });
+
+  assert.equal(go('/pic/71', '/pic/71', { shallow: true }), null);
+  assert.equal(go('/rank', '/rank'), null);
+  assert.equal(go('/', '/rank', { willUnload: true }), null);
+
+  assert.deepEqual(go('/', '/rank')?.types, ['forward', 'chrome']);
+  assert.deepEqual(go('/rank', '/history')?.types, ['forward', 'chrome']);
+  assert.deepEqual(go('/history', '/collection')?.types, ['backward', 'chrome']);
+  assert.deepEqual(go('/rank', '/')?.types, ['backward', 'chrome']);
+
+  assert.deepEqual(go('/search/%E6%B9%96', '/usearch/%E6%B9%96')?.types, ['forward', 'chrome']);
+  assert.deepEqual(go('/usearch/%E6%B9%96', '/search/%E6%B9%96')?.types, ['backward', 'chrome']);
+  assert.deepEqual(go('/privacy', '/tos')?.types, ['forward', 'chrome']);
+  assert.deepEqual(go('/tos', '/privacy')?.types, ['backward', 'chrome']);
+
+  assert.deepEqual(go('/', '/?mode=week')?.types, ['filter', 'chrome']);
+  assert.deepEqual(go('/rank?mode=day', '/rank?mode=week&date=2026-10-15')?.types, ['filter', 'chrome']);
+
+  assert.deepEqual(go('/', '/search/%E6%B9%96')?.types, ['forward', 'chrome']);
+  assert.deepEqual(go('/usearch/%E6%B5%B7', '/artist/93')?.types, ['forward', 'chrome']);
+  assert.deepEqual(go('/artist/93', '/rank')?.types, ['backward', 'chrome']);
+
+  assert.deepEqual(go('/', '/pic/145'), {
+    types: ['detail-in'],
+    targetArtId: '145',
+    sourceArtId: null,
+  });
+  assert.deepEqual(go('/pic/145', '/', { type: 'popstate', delta: -1 }), {
+    types: ['detail-out'],
+    targetArtId: null,
+    sourceArtId: '145',
+  });
+  assert.deepEqual(go('/pic/101', '/pic/305'), {
+    types: ['detail-in'],
+    targetArtId: '305',
+    sourceArtId: null,
+  });
+  assert.deepEqual(go('/pic/305', '/pic/101', { type: 'popstate', delta: -1 }), {
+    types: ['detail-out'],
+    targetArtId: null,
+    sourceArtId: '305',
+  });
+  assert.deepEqual(go('/pic/145', '/artist/93')?.types, ['forward']);
+  assert.deepEqual(go('/pic/145', '/')?.types, ['backward']);
+  assert.deepEqual(go('/', '/pic/145', { maintenance: true })?.types, ['detail-in', 'chrome']);
+});
+
+test('client API and image caches serve validated entries, strip suppressed works and reject bad payloads', async () => {
+  await resetApiCache(true);
+  enableApiCache();
+  const base = Date.now();
+  const rankPayload = { illusts: [art(6101), art(6102)], has_more: true };
+
+  // Reject stale, local-only, empty and mismatched payloads.
+  assert.equal(
+    canCacheResponse(
+      'illust/rank',
+      { mode: 'day' },
+      rankPayload,
+      new Headers({ 'x-pixiviz-cache': 'stale' }),
+    ),
+    false,
+  );
+  assert.equal(
+    canCacheResponse(
+      'illust/rank',
+      { mode: 'day' },
+      rankPayload,
+      new Headers({ 'x-pixiviz-review': 'local-only' }),
+    ),
+    false,
+  );
+  assert.equal(
+    canCacheResponse(
+      'illust/rank',
+      { mode: 'day' },
+      rankPayload,
+      new Headers({ 'cache-control': 'no-cache' }),
+    ),
+    false,
+  );
+  assert.equal(
+    canCacheResponse(
+      'illust/rank',
+      { mode: 'day' },
+      rankPayload,
+      new Headers({ 'cache-control': 'no-store' }),
+    ),
+    false,
+  );
+  assert.equal(
+    canCacheResponse(
+      'illust/search',
+      { word: '湖' },
+      rankPayload,
+      new Headers({ 'cache-control': 'private, no-store' }),
+    ),
+    false,
+  );
+  const term = { keyword: '湖' };
+  await writeApiCache('illust/search', { word: '湖' }, rankPayload);
+  await writeApiCache('user/search', term, {
+    user_previews: [{ user: art(6101).user, illusts: [art(6101)] }],
+    has_more: false,
+  });
+  await writeApiCache('search/suggestions', term, ['湖']);
+  for (const route of ['illust/search', 'user/search', 'search/suggestions'] as const) {
+    const params = route === 'illust/search' ? { word: '湖' } : term;
+    assert.equal(await readSwrApiCache(route, params), undefined);
+    assert.equal(await readApiCache(route, params, true), undefined);
+  }
+  assert.equal(canCacheResponse('illust/rank', { mode: 'day' }, { illusts: [], has_more: false }), false);
+  assert.equal(canCacheResponse('illust/detail', { id: 999 }, { illust: art(6101) }), false);
+
+  await writeApiCache('illust/rank', { mode: 'day' }, rankPayload, new Headers(), base);
+  await writeApiCache('illust/detail', { id: 6102 }, { illust: art(6102) }, new Headers(), base);
+
+  const hit = await readApiCache('illust/rank', { mode: 'day' }, false, base + 60_000);
+  assert.deepEqual(
+    hit?.illusts.map((w) => w.id),
+    [6101, 6102],
+  );
+  const freshSwr = await readSwrApiCache('illust/rank', { mode: 'day' }, base + 10 * 60_000);
+  assert.equal(freshSwr?.stale, false);
+  // Expired for fresh read after 25m, served immediately as stale-while-revalidate (<6h) and offline fallback (<24h).
+  assert.equal(await readApiCache('illust/rank', { mode: 'day' }, false, base + 25 * 60_000), undefined);
+  const staleSwr = await readSwrApiCache('illust/rank', { mode: 'day' }, base + 25 * 60_000);
+  assert.equal(staleSwr?.stale, true);
+  assert.equal(staleSwr?.value.illusts.length, 2);
+  assert.equal(await readSwrApiCache('illust/rank', { mode: 'day' }, base + 7 * 3600_000), undefined);
+  assert.equal(
+    (await readApiCache('illust/rank', { mode: 'day' }, true, base + 25 * 60_000))?.illusts.length,
+    2,
+  );
+
+  // Gateway challenge (`unavailable`) must NOT suppress an artwork; explicit `filtered` MUST suppress & evict it.
+  assert.equal(
+    await probeImageDenial('/image/test', 6101, async () =>
+      Response.json({ error: 'unavailable' }, { status: 403 }),
+    ),
+    false,
+  );
+  assert.equal(
+    await probeImageDenial('/image/test', 6102, async () =>
+      Response.json({ error: 'filtered', sensitive: true }, { status: 403 }),
+    ),
+    true,
+  );
+  assert.equal(await readApiCache('illust/detail', { id: 6102 }, false, base + 1000), undefined);
+  const filteredRank = await readApiCache('illust/rank', { mode: 'day' }, false, base + 1000);
+  assert.deepEqual(
+    filteredRank?.illusts.map((w) => w.id),
+    [6101],
+  );
+  suppressWork(6101, base);
+  assert.equal(await readApiCache('illust/rank', { mode: 'day' }, false, base + 1000), undefined);
+  await resetApiCache(true);
+
+  // Image path & binary signature validation prevents caching errors or truncated streams.
+  assert.equal(isCacheableImagePath('/image/img-master/img/2026/07/01/10/30/02/101_p0_master1200.jpg'), true);
+  assert.equal(isCacheableImagePath('/image/health'), false);
+  assert.equal(
+    isCacheableImagePath('/image/img-zip-ugoira/img/2026/07/01/10/30/02/101_ugoira600x600.zip'),
+    false,
+  );
+
+  const validPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+  const fakeHtml = new TextEncoder().encode('<!doctype html><html>error</html>');
+  assert.equal(hasValidImageSignature(validPng, 'image/png'), true);
+  assert.equal(hasValidImageSignature(fakeHtml, 'image/png'), false);
+  assert.equal(
+    canStoreImageBytes(
+      new Response(validPng, {
+        status: 200,
+        headers: { 'content-type': 'image/png', 'content-length': String(validPng.byteLength) },
+      }),
+      validPng,
+      1024,
+    ),
+    true,
+  );
+  // Mismatched content-length (truncated body), HTML disguised as image/png, no-store, or 403 must be rejected.
+  assert.equal(
+    canStoreImageBytes(
+      new Response(validPng, {
+        status: 200,
+        headers: { 'content-type': 'image/png', 'content-length': '999' },
+      }),
+      validPng,
+      2048,
+    ),
+    false,
+  );
+  assert.equal(
+    canStoreImageBytes(
+      new Response(fakeHtml, { status: 200, headers: { 'content-type': 'image/png' } }),
+      fakeHtml,
+      2048,
+    ),
+    false,
+  );
+  assert.equal(
+    canStoreImageBytes(
+      new Response(validPng, {
+        status: 200,
+        headers: { 'content-type': 'image/png', 'cache-control': 'private, no-store' },
+      }),
+      validPng,
+      2048,
+    ),
+    false,
+  );
 });

@@ -28,10 +28,21 @@ export async function initialState() {
     await put('illust/detail?id=41000', {
       illust: art(41000, { height: 600, caption: '风吹过水面，远山的倒影泛起层层涟漪。'.repeat(12) }),
     });
+    await put('user/detail?id=51000', {
+      user: art(41000).user,
+      profile: { region: '', gender: '', webpage: '', twitter_url: '', background_image_url: '' },
+    });
+    await put('user/illusts?id=51000', { illusts: [art(41000)], has_more: false });
+    await put('illust/search?word=lake', { illusts: [art(41000)], has_more: false });
+    await put('illust/rank?mode=week_rookie&date=2025-05-17', {
+      date: '2025-05-17',
+      has_more: false,
+      illusts: [art(41000)],
+    });
     const values = sqlite
       .prepare('SELECT slot,hash,quote(digest) AS name,quote(body) AS bytes FROM api_snapshots')
       .all();
-    if (values.length !== 3) throw new Error('Unexpected collision between SSR fixtures');
+    if (values.length !== 7) throw new Error('Unexpected collision between SSR fixtures');
     const directory = JSON.stringify({ settings: { registration: true, internal: 'private-field' } });
     return [
       "INSERT OR REPLACE INTO site_config (revision,payload) VALUES (12,'" + directory + "');",

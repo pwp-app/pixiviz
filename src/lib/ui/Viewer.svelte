@@ -14,6 +14,8 @@
     frame,
     title,
     src,
+    ratio,
+    blurhash,
     index,
     count,
     close,
@@ -23,6 +25,8 @@
     frame: string;
     title: string;
     src: Images;
+    ratio: number;
+    blurhash?: string;
     index: number;
     count: number;
     close: () => void;
@@ -34,8 +38,29 @@
   let scale = $state(1);
   let x = $state(0);
   let y = $state(0);
+  let active = $state(false);
+  let coarse = $state(false);
   let pointer: { x: number; y: number; left: number; top: number; id: number } | undefined;
+  let idle: ReturnType<typeof setTimeout> | undefined;
   let moved = false;
+  let closing = false;
+  function dismiss() {
+    if (closing) return;
+    closing = true;
+    close();
+  }
+  function reveal(event: PointerEvent) {
+    if (event.pointerType === 'touch') return;
+    active = true;
+    clearTimeout(idle);
+    idle = setTimeout(() => {
+      active = false;
+    }, 1800);
+  }
+  function conceal() {
+    clearTimeout(idle);
+    active = false;
+  }
   function zoom(value: number) {
     scale = Math.max(1, Math.min(6, value));
     if (value <= 1) x = y = 0;
@@ -62,8 +87,12 @@
   }
   function up(event: PointerEvent) {
     if (!pointer || event.pointerId !== pointer.id) return;
-    const delta = pointer.x - event.clientX;
-    if (scale === 1 && Math.abs(delta) > 55) turn(index + Math.sign(delta));
+    const dx = pointer.x - event.clientX;
+    const dy = event.clientY - pointer.y;
+    if (scale === 1) {
+      if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy)) turn(index + Math.sign(dx));
+      else if (coarse && dy > 65 && dy > Math.abs(dx) * 1.5) dismiss();
+    }
     pointer = undefined;
   }
   function keys(event: KeyboardEvent) {
@@ -80,46 +109,64 @@
     else void host?.requestFullscreen?.().catch(() => {});
   }
   onMount(() => {
+    coarse = matchMedia('(hover: none)').matches;
     host = dialog.parentElement;
     dialog.showModal();
     return () => {
+      clearTimeout(idle);
       if (host && document.fullscreenElement === host) void document.exitFullscreen().catch(() => {});
       dialog.close();
     };
   });
 </script>
 
-<dialog bind:this={dialog} aria-label={'查看原图 ' + title} oncancel={close} onkeydown={keys}>
+<dialog
+  bind:this={dialog}
+  class={{ active }}
+  aria-label={'查看原图 ' + title}
+  oncancel={(event) => {
+    event.preventDefault();
+    dismiss();
+  }}
+  onkeydown={keys}
+  onpointermove={reveal}
+  onpointerleave={conceal}
+>
   <button
     class={['surface', { enlarged: scale > 1 }]}
-    aria-label={scale > 1 ? '还原图片' : '放大图片'}
+    aria-label={scale > 1 ? '还原图片' : coarse ? '关闭大图' : '放大图片'}
     onpointerdown={down}
     onpointermove={move}
     onpointerup={up}
     onpointercancel={() => (pointer = undefined)}
     onclick={() => {
-      if (!moved) zoom(scale > 1 ? 1 : 2);
+      if (!moved) {
+        if (coarse && scale === 1) dismiss();
+        else zoom(scale > 1 ? 1 : 2);
+      }
       moved = false;
     }}
     onwheel={(e) => {
       if (!e.ctrlKey) zoom(scale + (e.deltaY < 0 ? 0.25 : -0.25));
     }}
   >
-    <span style:transform={'translate(' + x + 'px, ' + y + 'px) scale(' + scale + ')'}>
-      {#if frame}<img
-          src={frame}
-          alt={title}
-          style="width:100%;height:100%;object-fit:contain"
-        />{:else}<Picture
-          src={src.original || src.large}
-          fallback={src.large}
-          alt={title}
-          fit="contain"
-          priority
-        />{/if}
+    <span style:--view-transform={'translate(' + x + 'px, ' + y + 'px) scale(' + scale + ')'}>
+      {#if frame}<img src={frame} alt={title} style="width:100%;height:100%;object-fit:contain" />{:else}
+        {#key index}
+          <Picture
+            src={src.original || src.large}
+            fallback={src.large}
+            {blurhash}
+            stageAspect={ratio}
+            alt={title}
+            fit="contain"
+            priority
+          />
+        {/key}
+      {/if}
     </span>
   </button>
-  <button class="icon close" aria-label="关闭大图" onclick={close}><Close size={24} /></button>
+  <button class="icon close" aria-label="关闭大图" onclick={dismiss}><Close size={24} /></button>
   {#if count > 1}
     <button class="icon prev" aria-label="上一页" disabled={index === 0} onclick={() => turn(index - 1)}>
       <Left />
@@ -195,6 +242,10 @@
     pointer-events: none;
     user-select: none;
   }
+  .surface span :global(img),
+  .surface span :global(canvas) {
+    transform: var(--view-transform);
+  }
   .icon {
     border-radius: 50%;
     corner-shape: round;
@@ -211,6 +262,18 @@
     padding: 4px;
     border: 1px solid #ffffff24;
     backdrop-filter: blur(14px);
+    opacity: 0;
+    transition:
+      opacity 0.22s ease,
+      color 0.16s,
+      background-color 0.16s,
+      box-shadow 0.16s,
+      transform 0.16s;
+  }
+  dialog.active :is(.controls, .close, .prev, .next),
+  dialog:has(.controls:hover, > .icon:hover, .controls :focus-visible, > .icon:focus-visible)
+    :is(.controls, .close, .prev, .next) {
+    opacity: 1;
   }
   dialog > .icon {
     width: 44px;
@@ -258,6 +321,15 @@
     dialog > .icon {
       width: 36px;
       height: 36px;
+    }
+  }
+  @media (hover: none) {
+    .controls,
+    dialog > .icon {
+      display: none;
+    }
+    .surface {
+      cursor: default;
     }
   }
 </style>

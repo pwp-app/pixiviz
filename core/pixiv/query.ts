@@ -1,5 +1,6 @@
 import { modes, type Mode, type Route } from '../contracts';
 import { Failure } from '../http';
+import { classify, REVIEW, searchTerm } from '../safety/filter';
 
 const routes = {
   'illust/rank': ['mode', 'date', 'page', 'pageSize'],
@@ -28,6 +29,16 @@ function invalid(): never {
   throw new Failure(400, 'invalid_parameters');
 }
 
+// Older nodes may return HTTP 200 after only local filtering. The same veto
+// must apply to browser requests and SSR before Kit serializes the response.
+export function incompleteSearchReview(word: string, headers: Headers) {
+  return (
+    !!word &&
+    (headers.get('x-pixiviz-review') === 'local-only' || headers.get('x-pixiviz-cache') === 'stale') &&
+    !!(classify(word) & REVIEW)
+  );
+}
+
 export function parseQuery(url: URL): Query {
   const route = url.pathname.slice(4) as Route;
   if (!url.pathname.startsWith('/v1/') || !Object.hasOwn(routes, route)) throw new Failure(404, 'not_found');
@@ -38,11 +49,8 @@ export function parseQuery(url: URL): Query {
   }
   const id = params.get('id') ?? '';
   if (keys.includes('id') && !/^[1-9]\d{0,14}$/.test(id)) invalid();
-  const word = (params.get('word') ?? params.get('keyword') ?? '').trim().normalize('NFC');
-  if (keys.includes('word') || keys.includes('keyword')) {
-    if (!word || word.length > 100 || /[\x00-\x1f\x7f]/.test(word) || word === '.' || word === '..')
-      invalid();
-  }
+  const word = searchTerm(params.get('word') ?? params.get('keyword') ?? '');
+  if (!word && (keys.includes('word') || keys.includes('keyword'))) invalid();
   const page = params.get('page') ?? '1';
   if (!/^[1-9]\d{0,2}$/.test(page) || Number(page) > 100) invalid();
   if (params.has('local') && (params.get('local') !== '1' || page !== '1')) invalid();

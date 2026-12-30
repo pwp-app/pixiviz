@@ -148,6 +148,8 @@ test('mandatory checks prefer free decisions, then use redacted structured chat 
         required: ['block'],
         additionalProperties: false,
       });
+      assert.equal(body.messages[0].role, 'system');
+      assert.match(body.messages[0].content, /Chinese politically sensitive content/);
       assert.equal(body.messages[1].role, 'user');
       assert.match(JSON.parse(body.messages[1].content).search, body.model === hy ? /内衣/ : /cloud/);
       return chat();
@@ -264,6 +266,7 @@ test('custom and required policies keep strict behavior on quota errors', async 
         return quota();
       }),
     };
+    assert.match(decisionPolicy(config), /^tiered-2:/);
     assert.notEqual(decisionPolicy(env), decisionPolicy(config));
     await assert.rejects(reviewSearch(env, 'sky', 'client', false), /moderation_unavailable/);
     await assert.rejects(reviewSearch(env, '内衣', 'client', false), /moderation_unavailable/);

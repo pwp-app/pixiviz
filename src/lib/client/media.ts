@@ -47,6 +47,8 @@ export async function download(url: string, origins: string[], signal: AbortSign
     signal.throwIfAborted();
     try {
       const response = await fetch(path, {
+        cache: 'no-store',
+        headers: { Accept: 'application/octet-stream' },
         signal: AbortSignal.any([signal, AbortSignal.timeout(90000)]),
         credentials: 'omit',
         redirect: 'error',

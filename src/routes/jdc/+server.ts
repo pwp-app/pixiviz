@@ -1,4 +1,4 @@
-import { getBoot } from '#lib/server/directory.ts';
+import { publishedDirectory } from '#lib/server/directory.ts';
 import type { RequestHandler } from './$types';
 
 const headers = {
@@ -10,8 +10,8 @@ const headers = {
   'x-content-type-options': 'nosniff',
 };
 
-export const GET: RequestHandler = async () => {
-  const { directory } = await getBoot();
+export const GET: RequestHandler = async ({ url }) => {
+  const directory = await publishedDirectory(url);
   return Response.json({ code: 0, data: directory }, { headers });
 };
 export const OPTIONS: RequestHandler = () => new Response(null, { status: 204, headers });

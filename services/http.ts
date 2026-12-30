@@ -18,7 +18,7 @@ export function serve(handler: (request: Request, client: string) => Promise<Res
           return;
         }
         const headers = new Headers();
-        for (const name of ['origin', 'if-none-match', 'if-modified-since', 'range', 'if-range']) {
+        for (const name of ['origin', 'accept', 'if-none-match', 'if-modified-since', 'range', 'if-range']) {
           const value = incoming.headers[name];
           if (typeof value === 'string') headers.set(name, value);
         }

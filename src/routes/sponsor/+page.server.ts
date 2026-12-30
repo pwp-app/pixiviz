@@ -1,5 +1,9 @@
+import { waitUntil } from 'cloudflare:workers';
+import { createHash } from 'node:crypto';
 import { array, plain, record, safeLink } from '#core/contracts.ts';
+import { edgeCache } from '#core/edge.ts';
 import { filtered } from '#core/safety/filter.ts';
+import { policyHash } from '#core/safety/version.ts';
 import { limitedText } from '#core/http.ts';
 import { bindings } from '#lib/server/bindings.ts';
 import type { PageServerLoad } from './$types';
@@ -21,11 +25,24 @@ export function _supporters(raw: unknown, all: boolean) {
     .sort((a, b) => b.value - a.value);
 }
 
+type Info = { amounts: number[]; timestamp: string; list: ReturnType<typeof _supporters> };
+
 export const load: PageServerLoad = async ({ fetch, parent, url }) => {
   const { boot } = await parent();
   const all = url.searchParams.get('all') === '1';
   const api = safeLink(bindings.SPONSOR_API)?.replace(/\/$/, '');
   if (!boot.directory.settings.sponsor || !api) return { enabled: false, all, info: null };
+  const edge = edgeCache(url.origin, waitUntil);
+  const key =
+    'sponsors/' +
+    createHash('sha256')
+      .update(JSON.stringify([api, policyHash, all]))
+      .digest('hex');
+  const hit = await edge?.get(key);
+  if (hit) {
+    const info: Info | null = await hit.json().catch(() => null);
+    if (info) return { enabled: true, all, info };
+  }
   const load = async (endpoint: string) => {
     const response = await fetch(api + endpoint, {
       credentials: 'omit',
@@ -40,15 +57,14 @@ export const load: PageServerLoad = async ({ fetch, parent, url }) => {
   try {
     const [current, history] = await Promise.all([load('/current'), all ? load('/allSponsors') : undefined]);
     const meters = record(current.amount);
-    return {
-      enabled: true,
-      all,
-      info: {
-        amounts: [amount(meters.last_month), amount(meters.current_month), amount(meters.total)],
-        timestamp: plain(current.last_update_time, 48),
-        list: _supporters(all ? history?.sponsors : record(current.sponsors).current, all),
-      },
+    const info: Info = {
+      amounts: [amount(meters.last_month), amount(meters.current_month), amount(meters.total)],
+      timestamp: plain(current.last_update_time, 48),
+      list: _supporters(all ? history?.sponsors : record(current.sponsors).current, all),
     };
+    // Only retain fields already shown publicly, never the upstream account data.
+    edge?.put(key, JSON.stringify(info), 60);
+    return { enabled: true, all, info };
   } catch {
     return { enabled: true, all, info: null };
   }

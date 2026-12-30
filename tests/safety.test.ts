@@ -7,7 +7,7 @@ import { BLOCK, LEGACY, REVIEW, classify } from '../core/safety/filter';
 import { hasRating, risky, riskyTag, restricted } from '../core/safety/metadata';
 import { artwork, gallery, profile, previews, animation } from '../core/pixiv/normalize';
 import { api } from '../core/pixiv/api';
-import { art, local, mock, pagePath } from './fixtures';
+import { art, database, local, mock, pagePath } from './fixtures';
 
 test('every encoded legacy entry survives compilation and remains active', () => {
   const original: string[] = JSON.parse(readFileSync('core/pixiv/words.json', 'utf8'));
@@ -181,7 +181,14 @@ test('reject metadata from both API families, including the parent envelope and 
   const suggestions = await api(local('/v1/search/suggestions?keyword=lake'), {
     request: mock(() =>
       Response.json({
-        candidates: [{ tag_name: 'lake' }, { tag_name: 'R-18' }, { tag_name: 'water', isAdult: true }],
+        candidates: [
+          { tag_name: 'lake' },
+          { tag_name: 'R-18' },
+          { tag_name: 'water', isAdult: true },
+          { tag_name: '\u200b' },
+          { tag_name: 'x'.repeat(101) },
+          { tag_name: 'lake\u202e' },
+        ],
       }),
     ),
   });
@@ -199,6 +206,8 @@ test('reject metadata from both API families, including the parent envelope and 
           { name: '湖', translated_name: 'lake' },
           { name: '湖', translated_name: 'lake' },
           { name: 'hidden', translated_name: 'R-18' },
+          { name: 'Ｒ\u115f１８' },
+          { name: 'x'.repeat(101) },
           { name: 'restricted', x_restrict: 1 },
         ],
       });
@@ -232,9 +241,18 @@ test('stored and failover responses retain provenance but cannot override policy
     /filtered/,
   );
   assert.equal(restorePublic({ route: 'illust/detail', id: 1948 }, { illust: item }), undefined);
-  assert.deepEqual(restorePublic({ route: 'search/suggestions' }, ['树', 'R.1.8', {}, 'a'.repeat(101)]), [
-    '树',
-  ]);
+  assert.deepEqual(
+    restorePublic({ route: 'search/suggestions' }, [
+      '树',
+      ' 树 ',
+      'R.1.8',
+      'Ｒ\u115f１８',
+      '\u200b',
+      {},
+      'a'.repeat(101),
+    ]),
+    ['树'],
+  );
   const animation = {
     src: 'https://i.pximg.net/img-zip-ugoira' + pagePath(1) + '_ugoira600x600.zip',
     frames: [{ file: '01.jpg', delay: 100 }],
@@ -267,6 +285,19 @@ test('external nodes cannot serialize filtered or unrecognized payloads into the
   const body = await response.text();
   assert.doesNotMatch(body, /removed|server-only/);
   assert.equal(JSON.parse(body).illusts.length, 1);
+  const search = new URL('/v1/illust/search?word=lake', url);
+  const failed = await nodeResponse(search, Response.json({ ...payload, error: 'moderation_unavailable' }));
+  assert.equal(failed.status, 503);
+  assert.deepEqual(await failed.json(), { error: 'moderation_unavailable' });
+  for (const [key, value] of [
+    ['x-pixiviz-review', 'local-only'],
+    ['x-pixiviz-cache', 'stale'],
+  ]) {
+    const mandatory = new URL('/v1/illust/search?word=内衣', url);
+    const weak = await nodeResponse(mandatory, Response.json(payload, { headers: { [key]: value } }));
+    assert.equal(weak.status, 503);
+    assert.deepEqual(await weak.json(), { error: 'moderation_unavailable' });
+  }
   for (const unsafe of [
     Response.json({ error: 'filtered', debug: 'server-only' }, { status: 403 }),
     Response.json({ ...payload, sensitive: true }),
@@ -278,4 +309,62 @@ test('external nodes cannot serialize filtered or unrecognized payloads into the
     assert.equal(denial.status, 403);
     assert.doesNotMatch(await denial.text(), /server-only|removed|unapproved/);
   }
+});
+
+test('public web rankings batch-verify summaries to filter out sl>=3, unlisted and caption-blocked works', async (t) => {
+  const { DB, sqlite } = database(t);
+  const rawRankingItem = (id: number, rank: number) => ({
+    illust_id: id,
+    rank,
+    title: '作品 ' + id,
+    tags: ['風景'],
+    illust_type: '0',
+    illust_page_count: '1',
+    user_id: id + 1000,
+    user_name: '作者 ' + id,
+    width: 1200,
+    height: 900,
+    url: 'https://i.pximg.net/c/240x480/img-master' + pagePath(id) + '_p0_master1200.jpg',
+    illust_content_type: { sexual: 0, lo: false, grotesque: false, violent: false },
+  });
+  const response = await api(local('/v1/illust/rank?mode=day'), {
+    DB,
+    PIXIV_MODE: 'web',
+    request: mock((url) => {
+      if (url.pathname === '/ranking.php') {
+        return Response.json({
+          date: '20261229',
+          next: false,
+          contents: [
+            rawRankingItem(9501, 1),
+            rawRankingItem(9502, 2),
+            rawRankingItem(9503, 3),
+            rawRankingItem(9504, 4),
+          ],
+        });
+      }
+      assert.equal(url.pathname, '/ajax/illust/recommend/illusts');
+      return Response.json({
+        body: {
+          illusts: [
+            { id: 9501, sl: 2, xRestrict: 0, restrict: 0, description: '晴朗天空' },
+            { id: 9502, sl: 4, xRestrict: 0, restrict: 0, description: '高于公开阈值' },
+            { id: 9503, sl: 2, xRestrict: 0, restrict: 0, description: '包含 R18 字样' },
+            // 9504 omitted by upstream (unlisted / deleted / private)
+          ],
+        },
+      });
+    }),
+  });
+  assert.equal(response.status, 200);
+  const body = (await response.json()) as { illusts: { id: number; rank: number }[] };
+  assert.deepEqual(
+    body.illusts.map((item) => [item.id, item.rank]),
+    [[9501, 1]],
+  );
+  const withdrawn = sqlite
+    .prepare('SELECT id FROM art_withdrawals ORDER BY id')
+    .all()
+    .map((row) => row.id);
+  assert.deepEqual(withdrawn, [9502, 9503]);
 });

@@ -15,6 +15,8 @@ COPY LICENSE moderation/lexicon/konsheng.LICENSE /usr/share/doc/pixiviz/
 EXPOSE 8080
 
 FROM base AS image-proxy
+RUN npm install --ignore-scripts --no-save --no-audit --no-fund sharp@0.35.5 \
+    && node --input-type=module -e "import sharp from 'sharp'; if (!sharp.versions.webp || !sharp.versions.aom) process.exit(1)"
 COPY --from=build /build/dist/image-proxy.mjs /app/server.mjs
 USER node
 HEALTHCHECK --interval=30s --timeout=5s CMD wget -q -O /dev/null http://127.0.0.1:8080/image/health || exit 1

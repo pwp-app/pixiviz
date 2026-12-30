@@ -37,11 +37,11 @@ export class UserLibrary {
     try {
       await this.#storage.connect(() => void this.refresh());
       try {
-        await this.#storage.migrate();
+        this.data = await this.#storage.migrate();
       } catch {
         this.#notify('旧版记录读取失败，原始数据已保留。可在设置中重试。');
+        await this.refresh();
       }
-      await this.refresh();
     } catch {
       this.persistent = false;
       this.#notify('浏览器存储不可用，收藏和历史仅保留至关闭页面。');

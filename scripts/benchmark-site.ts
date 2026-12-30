@@ -14,6 +14,7 @@ config.env = {
   DB: { type: 'd1', name: 'benchmark' },
   PIXIV_MODE: { type: 'text', value: 'web' },
   API_STORAGE: { type: 'text', value: 'd1' },
+  API_SNAPSHOT_DAILY_LIMIT: { type: 'text', value: 'auto' },
   DECISION_MODE: { type: 'text', value: 'off' },
 };
 const works = (start: number, count: number) =>

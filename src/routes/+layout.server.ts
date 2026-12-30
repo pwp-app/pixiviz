@@ -1,5 +1,7 @@
 import { redirect } from '@sveltejs/kit';
-import { getBoot } from '#lib/server/directory.ts';
+import { bindings } from '#lib/server/bindings.ts';
+import { publicSource } from '#lib/server/public-node.ts';
+import { getBoot, siteOrigin } from '#lib/server/directory.ts';
 import type { LayoutServerLoad } from './$types';
 
 export const load: LayoutServerLoad = async ({ request, url }) => {
@@ -10,5 +12,10 @@ export const load: LayoutServerLoad = async ({ request, url }) => {
     /MicroMessenger|\bQQ\//i.test(request.headers.get('user-agent') || '')
   )
     redirect(307, '/anti-share');
-  return { boot };
+  // Only a currently granted, pinned node can be reached via the Worker.
+  // Manual choices and unpinned directory entries remain direct.
+  if (bindings.ARTWORKS && bindings.API_STORAGE !== 'off') {
+    boot.directory.viaSite = publicSource(bindings.PUBLIC_NODE, boot.directory, url)?.origin;
+  }
+  return { boot, siteOrigin: siteOrigin(boot.directory, url) };
 };

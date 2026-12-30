@@ -95,6 +95,7 @@ body {
   overflow: visible;
 }
 html {
+  background: var(--bg);
   scroll-padding-top: calc(var(--header) + 18px);
   text-size-adjust: 100%;
 }
@@ -159,6 +160,12 @@ svg {
 img {
   display: block;
   max-width: 100%;
+}
+html.js img.fade:not(.loaded) {
+  opacity: 0;
+}
+img.fade {
+  transition: opacity 0.28s cubic-bezier(0.22, 1, 0.36, 1);
 }
 p,
 h1,
@@ -482,6 +489,107 @@ input[type='checkbox']:disabled {
     transform: translateY(5px);
   }
 }
+html:active-view-transition-type(chrome) header.wrap {
+  view-transition-name: site-header;
+}
+@media (max-width: 680px) {
+  /* Keep header.wrap from acting as a fixed-position containing block over
+     the mobile bottom tab bar; anchor the tab bar directly instead. */
+  html:active-view-transition-type(chrome) header.wrap {
+    view-transition-name: none;
+  }
+  html:active-view-transition-type(chrome) header.wrap nav {
+    view-transition-name: site-nav;
+  }
+}
+::view-transition-group(root) {
+  animation: 0.18s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+::view-transition-group(site-header),
+::view-transition-group(site-nav) {
+  z-index: 1;
+  animation-duration: 0.15s;
+  animation-timing-function: ease-out;
+}
+::view-transition-group(artwork) {
+  z-index: 2;
+  animation-duration: 0.24s;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+::view-transition-old(artwork),
+::view-transition-new(artwork) {
+  height: 100%;
+  object-fit: cover;
+  overflow: clip;
+}
+::view-transition-old(artwork):only-child {
+  animation: vt-art-exit 0.15s ease-out both;
+}
+::view-transition-new(artwork):only-child {
+  animation: vt-fade-in 0.18s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+html:active-view-transition-type(forward)::view-transition-old(root) {
+  animation: vt-slide-to-left 0.15s cubic-bezier(0.4, 0, 1, 1) both;
+}
+html:active-view-transition-type(forward)::view-transition-new(root) {
+  animation: vt-slide-from-right 0.19s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+html:active-view-transition-type(backward)::view-transition-old(root) {
+  animation: vt-slide-to-right 0.15s cubic-bezier(0.4, 0, 1, 1) both;
+}
+html:active-view-transition-type(backward)::view-transition-new(root) {
+  animation: vt-slide-from-left 0.19s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+html:active-view-transition-type(detail-in)::view-transition-old(root),
+html:active-view-transition-type(detail-out)::view-transition-old(root),
+html:active-view-transition-type(filter)::view-transition-old(root) {
+  animation: vt-fade-out 0.13s ease-out both;
+}
+html:active-view-transition-type(detail-in)::view-transition-new(root),
+html:active-view-transition-type(detail-out)::view-transition-new(root),
+html:active-view-transition-type(filter)::view-transition-new(root) {
+  animation: vt-fade-in 0.17s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes vt-slide-to-left {
+  to {
+    opacity: 0;
+    transform: translateX(-20px);
+  }
+}
+@keyframes vt-slide-from-right {
+  from {
+    opacity: 0;
+    transform: translateX(20px);
+  }
+}
+@keyframes vt-slide-to-right {
+  to {
+    opacity: 0;
+    transform: translateX(20px);
+  }
+}
+@keyframes vt-slide-from-left {
+  from {
+    opacity: 0;
+    transform: translateX(-20px);
+  }
+}
+@keyframes vt-fade-out {
+  to {
+    opacity: 0;
+  }
+}
+@keyframes vt-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes vt-art-exit {
+  to {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
 /* The desktop scrollbar from AnyUI reserves eight pixels inside WebKit's
    visual viewport on touch devices, even when scrollWidth === innerWidth.
    Suppress only that root scrollbar. The feed remains natively scrollable. */
@@ -531,6 +639,11 @@ input[type='checkbox']:disabled {
   }
 }
 @media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
   *,
   *::before,
   *::after {

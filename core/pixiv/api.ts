@@ -1,6 +1,8 @@
+import type { EdgeCache, WaitUntil } from '../edge';
 import { rememberResponse } from '../safety/media';
 import { restorePublic } from './public';
 import { policyHash } from '../safety/version';
+import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { Failure, ProviderDenied, failure, readOnly } from '../http';
 import type { Artwork, Gallery, Payload } from '../contracts';
@@ -8,12 +10,15 @@ import { fetchApp } from './app';
 import { hasPixivAuth } from './token';
 import { parseQuery, type Query } from './query';
 import { decisionPolicy, reviewSearch, screen, type DecisionEnv } from './decisions';
-import { excludeWithdrawn, indexWorks, recommend, searchArtists, withdraw } from './catalog';
-import { storage, type Archive, type StorageEnv } from './storage';
+import { archivedDetail, archivedFeed, saveArtworks, type ArtworkEnv } from './artworks';
+import { excludeWithdrawn, indexWorks, popular, recommend, searchArtists, withdraw } from './catalog';
+import { reserveSnapshot, storage, type Archive, type StorageEnv } from './storage';
 import type { Result } from './upstream';
 import { fetchWeb } from './web';
 
-export interface ApiEnv extends DecisionEnv, StorageEnv {
+export interface ApiEnv extends DecisionEnv, StorageEnv, ArtworkEnv {
+  waitUntil?: WaitUntil;
+  edge?: EdgeCache;
   PIXIV_MODE?: string;
   PUBLIC_NODE_REVISION?: string;
   SEARCH_DISABLED?: string;
@@ -21,6 +26,12 @@ export interface ApiEnv extends DecisionEnv, StorageEnv {
   publicSource?: { origin: string; read: (query: Query) => Promise<Result> };
 }
 type Entry = Pick<Result, 'data' | 'source'> & { created: number };
+type MemoEntry = Entry & { bytes: Uint8Array };
+const snapshotMemo = new Map<string, MemoEntry>();
+
+function clonePayload<T extends Payload>(data: T): T {
+  return structuredClone(data);
+}
 
 export function cacheKey(q: Query, mode: string) {
   const digest = createHash('sha256')
@@ -29,21 +40,84 @@ export function cacheKey(q: Query, mode: string) {
   return 'public/v3/' + q.route + '/' + digest + '.json';
 }
 
-async function readCache(archive: Archive | undefined, key: string, q: Query): Promise<Entry | undefined> {
+async function readCache(
+  archive: Pick<Archive, 'get' | 'delete'> | undefined,
+  key: string,
+  q: Query,
+): Promise<Entry | undefined> {
+  if (!archive) return;
   try {
-    const item = await archive?.get(key);
-    if (!item) return;
-    const cached = JSON.parse(await item.text());
+    const item = await archive.get(key);
+    if (!item) {
+      snapshotMemo.delete(key);
+      return;
+    }
+    const now = Date.now();
+    if (item.raw) {
+      const hit = snapshotMemo.get(key);
+      if (hit && Buffer.compare(item.raw, hit.bytes) === 0) {
+        if (now - hit.created >= 86400000) {
+          snapshotMemo.delete(key);
+          void archive.delete(key).catch(() => {});
+          return;
+        }
+        snapshotMemo.delete(key);
+        snapshotMemo.set(key, hit);
+        return { data: clonePayload(hit.data), source: hit.source, created: hit.created };
+      }
+    }
+    let cached: { created?: unknown; source?: unknown; data?: unknown };
+    let memoize = false;
+    try {
+      const json = await item.text();
+      // A highly compressible gallery can still occupy megabytes once parsed.
+      memoize = !!item.raw && item.raw.byteLength <= 65536 && Buffer.byteLength(json) <= 128 * 1024;
+      cached = JSON.parse(json);
+    } catch {
+      snapshotMemo.delete(key);
+      if (item.raw) void archive.delete(key).catch(() => {});
+      return;
+    }
     if (
       !cached ||
+      typeof cached.created !== 'number' ||
       !Number.isSafeInteger(cached.created) ||
-      cached.created > Date.now() ||
-      Date.now() - cached.created >= 86400000 ||
-      !['web', 'app', 'node'].includes(cached.source)
-    )
+      cached.created > now ||
+      now - cached.created >= 86400000 ||
+      (cached.source !== 'web' && cached.source !== 'app' && cached.source !== 'node')
+    ) {
+      snapshotMemo.delete(key);
+      void archive.delete(key).catch(() => {});
       return;
-    const data = restorePublic(q, cached.data);
-    if (data) return { data, source: cached.source, created: cached.created };
+    }
+    let data: Payload | undefined;
+    try {
+      data = restorePublic(q, cached.data);
+    } catch {
+      snapshotMemo.delete(key);
+      void archive.delete(key).catch(() => {});
+      return;
+    }
+    if (!data) {
+      snapshotMemo.delete(key);
+      void archive.delete(key).catch(() => {});
+      return;
+    }
+    if (item.raw && memoize) {
+      snapshotMemo.delete(key);
+      snapshotMemo.set(key, {
+        bytes: item.raw,
+        data: clonePayload(data),
+        source: cached.source,
+        created: cached.created,
+      });
+      while (snapshotMemo.size > 64) {
+        const oldest = snapshotMemo.keys().next().value;
+        if (oldest === undefined) break;
+        snapshotMemo.delete(oldest);
+      }
+    }
+    return { data, source: cached.source, created: cached.created };
   } catch {
     /* a cache failure must not disable the upstream provider */
   }
@@ -64,7 +138,6 @@ async function resolve(q: Query, env: ApiEnv, mode: string) {
 
 function ttl(q: Query) {
   if (q.route === 'illust/rank') return q.date ? 43200 : 1800;
-  if (q.route === 'search/suggestions') return 3600;
   if (q.route.endsWith('/search')) return 300;
   return 1800;
 }
@@ -78,7 +151,12 @@ function response(entry: { data: Payload; source: string }, cache: string, local
   }
   return Response.json(data, {
     headers: {
-      'cache-control': cache === 'stale' ? 'no-cache' : 'public, max-age=60, s-maxage=180',
+      'cache-control':
+        cache === 'stale'
+          ? 'no-cache'
+          : cache === 'write-failed' || cache === 'off'
+            ? 'no-store'
+            : 'public, max-age=60, s-maxage=180',
       'x-pixiviz-source': source,
       'x-pixiviz-cache': cache,
     },
@@ -104,15 +182,81 @@ export function activePolicy(env: ApiEnv) {
   return { effective, policy: policyHash + '/4/' + effective + '/' + decisionPolicy(env) };
 }
 
+// Only cache the public, policy-scoped inputs to the response. CORS, local
+// merging, the current withdrawal list and search review stay per request.
+async function localWorks(
+  db: NonNullable<ApiEnv['DB']>,
+  policy: string,
+  q: Query,
+  key: string,
+  edge: EdgeCache,
+) {
+  const id = Number(q.id);
+  const slot = 'catalog/' + key;
+  const hit = await edge?.get(slot);
+  if (hit) {
+    try {
+      const data = restorePublic(q, await hit.json());
+      if (data && 'illusts' in data) {
+        await excludeWithdrawn(db, data, id);
+        if (data.illusts.length >= 12) return data.illusts;
+      }
+    } catch (error) {
+      if (error instanceof Failure && error.code === 'filtered') throw error;
+    }
+  }
+  const items = await recommend(db, policy, id).catch(() => []);
+  if (items.length >= 12) edge?.put(slot, JSON.stringify({ illusts: items, has_more: true }), 60);
+  return items;
+}
+
+// A fallback is deliberately stale. It must not warm snapshots, grant media
+// access or imply that the upstream has another page of results.
+async function backupResponse(
+  env: ApiEnv,
+  db: NonNullable<ApiEnv['DB']>,
+  policy: string,
+  q: Query,
+  local: Artwork[],
+) {
+  if (q.route === 'illust/detail') {
+    const hit = await archivedDetail(env, policy, Number(q.id), 86400);
+    if (hit) {
+      await excludeWithdrawn(db, hit.data);
+      return response(hit, 'stale');
+    }
+    return;
+  }
+  if (q.route !== 'illust/rank' && q.route !== 'illust/related') return;
+  const subject = q.route === 'illust/related' ? Number(q.id) : undefined;
+  const backup = await archivedFeed(env, policy, q).catch(() => undefined);
+  if (backup) {
+    await excludeWithdrawn(db, backup, subject);
+    if (backup.illusts.length) return response({ data: backup, source: 'archive' }, 'stale');
+  }
+  if (env.RECOMMENDATIONS === 'off' || q.page !== 1 || (!subject && (q.mode !== 'day' || q.date))) return;
+  const illusts = subject
+    ? q.local
+      ? local
+      : await recommend(db, policy, subject)
+    : await popular(db, policy);
+  const data: Gallery = { illusts, has_more: false, local_only: true };
+  await excludeWithdrawn(db, data, subject);
+  if (data.illusts.length) return response({ data, source: 'catalog' }, 'stale');
+}
+
 export async function query(q: Query, env: ApiEnv, client = '') {
   if (env.SEARCH_DISABLED === '1' && q.route.includes('search')) throw new Failure(503, 'search_disabled');
-  await reviewSearch(env, q.word, client, q.route === 'search/suggestions');
+  const { mandatory, elevated } = await reviewSearch(env, q.word, client, q.route === 'search/suggestions');
   const { effective, policy } = activePolicy(env);
   const key = cacheKey(q, policy);
   // The node applies risk-based checks before its own cache. Do not let a
   // Worker snapshot (including a stale one) short-circuit those checks.
-  const archive = env.publicSource && q.word ? undefined : storage(env);
+  const ephemeral = elevated || (!!env.publicSource && !!q.word) || q.route === 'search/suggestions';
+  const archive = ephemeral ? undefined : storage(env);
   const db = env.DB;
+  const edge = archive && !q.word ? env.edge : undefined;
+  const edgeKey = (env.API_STORAGE || 'd1') + '/' + key;
   const catalog = env.RECOMMENDATIONS !== 'off' && env.API_STORAGE !== 'off' && db;
   const names = catalog && q.route === 'user/search' && !/^[1-9]\d{0,14}$/.test(q.word);
   const byName = async () =>
@@ -121,19 +265,14 @@ export async function query(q: Query, env: ApiEnv, client = '') {
   const subject = q.route === 'ugoira/meta' || q.route === 'illust/related' ? Number(q.id) : undefined;
   const local =
     q.local && catalog && q.route === 'illust/related' && q.page === 1
-      ? await recommend(catalog, policy, Number(q.id)).catch(() => [])
+      ? await localWorks(catalog, policy, q, key, edge)
       : [];
-  const recommendations = (more: boolean) =>
-    response(
-      {
-        source: 'catalog',
-        data: { illusts: local, has_more: more, local_only: true } satisfies Gallery,
-      },
-      'hit',
-    );
-  if (local.length >= 12) return recommendations(true);
+  if (local.length >= 12)
+    return response({ source: 'catalog', data: { illusts: local, has_more: true, local_only: true } }, 'hit');
 
-  let cached = await readCache(archive, key, q);
+  let cached = await readCache(edge, edgeKey, q);
+  const edgeHit = !!cached && Date.now() - cached.created < ttl(q) * 1000;
+  if (!edgeHit) cached = await readCache(archive, key, q);
   if (cached && db) {
     try {
       await excludeWithdrawn(db, cached.data, subject);
@@ -142,10 +281,24 @@ export async function query(q: Query, env: ApiEnv, client = '') {
       cached = undefined; // never serve old data when withdrawals can't be checked
     }
   }
+  if (!cached && db && env.ARTWORKS && q.route === 'illust/detail') {
+    const hit = await archivedDetail(env, policy, Number(q.id), ttl(q)).catch(() => undefined);
+    if (hit) {
+      try {
+        await excludeWithdrawn(db, hit.data);
+        return response(hit, 'hit');
+      } catch (error) {
+        if (error instanceof Failure) throw error;
+      }
+    }
+  }
   const age = cached ? (Date.now() - cached.created) / 1000 : Infinity;
   if (cached && age < ttl(q)) {
     if (age < 300) rememberResponse(cached.data, cached.created);
-    return response(cached, 'hit', local);
+    const hit = response(cached, 'hit', local);
+    if (edgeHit) hit.headers.set('x-pixiviz-edge', 'hit');
+    else edge?.put(edgeKey, JSON.stringify(cached), ttl(q) - age);
+    return hit;
   }
   let stage: 'upstream' | 'review' | 'approved' = 'upstream';
   try {
@@ -158,13 +311,14 @@ export async function query(q: Query, env: ApiEnv, client = '') {
     await screen(result, env);
     const decisions = result.rejected?.slice(localRejections);
     if (decisions?.length) await withdraw(db, decisions);
+    if (mandatory && result.localReviewOnly) throw new Failure(503, 'moderation_budget');
     stage = 'approved';
     if (db) {
       try {
         await excludeWithdrawn(db, result.data, subject);
       } catch (error) {
         if (error instanceof Failure) throw error;
-        if (result.localReviewOnly) throw new Failure(503, 'moderation_unavailable');
+        if (q.word || result.localReviewOnly) throw new Failure(503, 'moderation_unavailable');
         // Live data has independently passed the active policy, but we cannot
         // validate old local candidates or admit a new snapshot in this case.
         return response(result, 'write-failed');
@@ -178,19 +332,48 @@ export async function query(q: Query, env: ApiEnv, client = '') {
       live.headers.set('x-pixiviz-review', 'local-only');
       return live;
     }
+    // A node can return a filtered-empty page without disclosing the rejected
+    // IDs. Never turn it, a local fallback or a risk check into durable state.
+    const data = result.data;
+    if (
+      ephemeral ||
+      ('local_only' in data && data.local_only) ||
+      ('illusts' in data && !data.illusts.length) ||
+      ('user_previews' in data && !data.user_previews.length)
+    )
+      return response(result, 'off');
     rememberResponse(result.data);
     const entry: Entry = { data: result.data, source: result.source, created: Date.now() };
+    // Only live, fully reviewed public works enter the long-lived store.
+    // There is no per-ID upstream expansion. A storage outage cannot break
+    // a live API response or consume the short-lived snapshot budget.
+    if (!q.word && env.ARTWORKS && db && env.API_STORAGE !== 'off') {
+      const task = saveArtworks(env, q, policy, result.data).catch(() => {
+        console.warn('Artwork archive write failed');
+      });
+      if (env.waitUntil) env.waitUntil(task);
+      else await task;
+    }
+    const fresh = local.filter((item) => !result.rejected?.includes(item.id));
     if (archive) {
       try {
-        await Promise.all([
-          archive.put(key, JSON.stringify(entry), { httpMetadata: { contentType: 'application/json' } }),
-          catalog ? indexWorks(catalog, policy, result.data) : undefined,
-        ]);
+        const json = JSON.stringify(entry);
+        // R2 stores the raw JSON. Bound growth between lifecycle sweeps too.
+        if (env.API_STORAGE === 'r2' && Buffer.byteLength(json) > 512 * 1024)
+          return response(entry, 'write-failed');
+        const admitted = await reserveSnapshot(env);
+        if (admitted) {
+          await Promise.all([
+            archive.put(key, json, { httpMetadata: { contentType: 'application/json' } }),
+            catalog ? indexWorks(catalog, policy, result.data) : undefined,
+          ]);
+        }
+        edge?.put(edgeKey, json, ttl(q));
+        if (!admitted) return response(entry, 'budget', fresh);
       } catch {
         return response(entry, 'write-failed');
       }
     }
-    const fresh = local.filter((item) => !result.rejected?.includes(item.id));
     return response(entry, archive ? 'miss' : 'off', fresh);
   } catch (cause) {
     const error = failure(cause);
@@ -205,15 +388,28 @@ export async function query(q: Query, env: ApiEnv, client = '') {
         await withdraw(db, [Number(q.id)]).catch(() => {});
       }
       if (cached) await archive?.delete(key).catch(() => {});
+      await edge?.delete(edgeKey);
     }
     if (
       stage === 'upstream' &&
-      (!env.publicSource ||
+      !mandatory &&
+      !(q.word && error.status === 429) &&
+      ((!env.publicSource && !q.word) ||
         !/^(?:authorization_|moderation_|search_disabled|rate_limited)/.test(error.code)) &&
       (error.status >= 500 || error.status === 429)
     ) {
       if (cached) return response(cached, 'stale', local);
-      if (local.length) return recommendations(false);
+      if (
+        db &&
+        env.API_STORAGE !== 'off' &&
+        !/^(?:authorization_|moderation_|search_disabled|filtered)/.test(error.code)
+      ) {
+        const fallback = await backupResponse(env, db, policy, q, local).catch((cause) => {
+          if (cause instanceof Failure && cause.code === 'filtered') throw cause;
+          // A failed archive lookup must preserve the upstream error.
+        });
+        if (fallback) return fallback;
+      }
       if (names && effective === 'auto' && error.status >= 500 && !error.code.startsWith('moderation_'))
         return byName();
     }
@@ -221,12 +417,18 @@ export async function query(q: Query, env: ApiEnv, client = '') {
   }
 }
 
-export function api(request: Request, env: ApiEnv = {}, client = '') {
-  return readOnly(request, env, async (url) => {
-    if (url.pathname === '/v1/ping') return Response.json({ pong: 1 });
+export async function api(request: Request, env: ApiEnv = {}, client = '') {
+  const response = await readOnly(request, env, async (url) => {
+    if (url.pathname === '/v1/ping')
+      return Response.json({ pong: 1 }, { headers: { 'cache-control': 'no-store' } });
     const parsed = parseQuery(url);
-    const result = await query(parsed, env, client);
-    if (parsed.word) result.headers.set('cache-control', 'private, no-store');
-    return result;
+    return query(parsed, env, client);
   });
+  const path = new URL(request.url).pathname;
+  const search =
+    path === '/v1/illust/search' || path === '/v1/user/search' || path === '/v1/search/suggestions';
+  if (search) response.headers.set('cache-control', 'private, no-store');
+  if (search || path === '/v1/illust/detail' || path === '/v1/user/detail')
+    response.headers.set('x-robots-tag', 'noindex');
+  return response;
 }

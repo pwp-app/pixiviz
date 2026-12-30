@@ -1,11 +1,16 @@
 import { waitUntil } from 'cloudflare:workers';
-import { previews } from '../core/image/cache';
+import { cacheSize, previews, type PreviewCache } from '../core/image/cache';
 import '../core/safety/worker';
 import { imageProxy } from '../core/image/handler';
 import type { ReadOptions } from '../core/http';
 
-const cache = previews(waitUntil);
+let cache: PreviewCache | undefined;
 export default {
-  fetch: (request: Request, env: ReadOptions) =>
-    imageProxy(request, { ALLOWED_ORIGINS: env.ALLOWED_ORIGINS, previews: cache }),
+  fetch(request: Request, env: ReadOptions & { IMAGE_CACHE_MAX_BYTES?: string }) {
+    cache ??= previews(waitUntil, { maxSize: cacheSize(env.IMAGE_CACHE_MAX_BYTES, true) });
+    return imageProxy(request, {
+      ALLOWED_ORIGINS: env.ALLOWED_ORIGINS,
+      previews: cache,
+    });
+  },
 };

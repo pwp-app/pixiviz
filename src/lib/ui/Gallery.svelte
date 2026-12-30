@@ -4,6 +4,7 @@
   import Play from '@lucide/svelte/icons/play';
   import X from '@lucide/svelte/icons/x';
   import type { Tile } from '#lib/library.ts';
+  import { proxyPaths } from '#core/images.ts';
   import { context } from '#lib/client/site.svelte.ts';
   import { createPlacements, ratio } from '#lib/masonry.ts';
   import Picture from './Picture.svelte';
@@ -13,18 +14,21 @@
     items,
     ranked = false,
     history = false,
+    personal = false,
     folder,
     priority = false,
   }: {
     items: Tile[];
     ranked?: boolean;
     history?: boolean;
+    personal?: boolean;
     folder?: string;
     priority?: boolean;
   } = $props();
   const app = context();
   const place = createPlacements();
-  let layout = $derived(place(items));
+  let displayed = $derived(personal || history ? items : items.filter((item) => !app.isBlocked(item.id)));
+  let layout = $derived(place(displayed));
   let savedIds = $derived(
     folder ? new Set(app.user.library.folders[folder]?.map((entry) => entry.id)) : app.user.ids,
   );
@@ -63,16 +67,40 @@
   function forget(id: number) {
     void app.user.edit({ kind: 'forget', id }).catch(() => app.notify('未能移除记录'));
   }
+
+  const prefetched = new Set<string>();
+  function warmDetailImage(event: PointerEvent, item: Tile) {
+    if (event.button !== 0 || !app.online) return;
+    const connection = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
+    if (connection?.saveData) return;
+    const path = proxyPaths(item.image_urls.large, app.images)[0];
+    if (!path || prefetched.has(path)) return;
+    if (prefetched.size >= 32) {
+      const oldest = prefetched.values().next().value;
+      if (oldest) prefetched.delete(oldest);
+    }
+    prefetched.add(path);
+    const img = new Image();
+    img.decoding = 'async';
+    img.crossOrigin = 'anonymous';
+    img.referrerPolicy = 'no-referrer';
+    img.src = path;
+  }
 </script>
 
 <div class="gallery">
   <div class="grid">
-    {#each items as item, index (item.id)}
+    {#each displayed as item, index (item.id)}
       {const saved = $derived(savedIds.has(item.id))}
       {const defer = $derived(index >= 6 && !visible[item.id])}
       <article style={layout[index]} data-preview={item.id} {@attach revealNearby}>
-        <div class="art" style:aspect-ratio={'1 / ' + ratio(item)}>
-          <a class="preview" href={'/pic/' + item.id} aria-label={label(item)}>
+        <div class="art" data-art-id={item.id} style:aspect-ratio={'1 / ' + ratio(item)}>
+          <a
+            class="preview"
+            href={'/pic/' + item.id}
+            aria-label={label(item)}
+            onpointerdown={(event) => warmDetailImage(event, item)}
+          >
             <Picture
               src={item.image_urls.medium}
               fallback={item.image_urls.large}
@@ -80,6 +108,7 @@
               position={item.height / item.width > 2.45 ? 'center top' : 'center'}
               priority={priority && index === 0}
               eager={index < 5}
+              blurhash={item.image_urls.blurhash}
               {defer}
             />
             {#if ranked && item.rank}<span class="rank" aria-hidden="true">{item.rank}</span>{/if}
@@ -99,7 +128,14 @@
             </button>{/if}
         </div>
         <div class="info">
-          <a class="ellipsis title" href={'/pic/' + item.id} title={item.title}>{item.title}</a>
+          <a
+            class="ellipsis title"
+            href={'/pic/' + item.id}
+            title={item.title}
+            onpointerdown={(event) => warmDetailImage(event, item)}
+          >
+            {item.title}
+          </a>
           {#if item.user.id}
             <a class="author" href={'/artist/' + item.user.id}>
               <Avatar user={item.user} size={20} {defer} />
@@ -134,6 +170,7 @@
   }
   article {
     min-width: 0;
+    contain: layout style;
   }
   @supports (width: 1cqw) {
     .grid {
@@ -229,7 +266,9 @@
     overflow: hidden;
   }
   .preview :global(img) {
-    transition: transform 0.4s var(--a-ease-soft);
+    transition:
+      transform 0.4s var(--a-ease-soft),
+      opacity 0.34s cubic-bezier(0.22, 1, 0.36, 1);
   }
   .preview:hover :global(img) {
     transform: scale(1.045);

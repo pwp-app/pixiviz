@@ -84,6 +84,9 @@ npx wrangler deploy -c "$config"
 ```
 
 - `PIXIVIZ_DOMAINS` 以逗号分隔完整域名，不含协议、路径或通配符。配置后关闭 workers.dev 与版本预览 URL。每次发布都要列出该 Worker 应继续承载的全部域名。
+- 规范链接、分享图和站点地图优先使用公开目录的首个 `sites` 地址，其次是 `PIXIVIZ_DOMAINS` 的首个域名，均未设置时使用请求来源。发布后可从 `/robots.txt` 核对 `/sitemap.xml` 地址。
+- `/about` 提供站点介绍，`/llms.txt` 列出主要公开页面和榜单。首页和榜单的 HTML 包含公开作品的结构化数据，实际名次可能不连续。发布后从外网检查上述路径是否直接返回正文，并核对 CDN 的爬虫规则是否允许搜索抓取。作品、画师和两类搜索页仍设置 `noindex`。
+- 一体站通过 `/og/…png` 生成分享图。随站点部署字体分片和渲染模块。首页精选、榜单、作品和画师分享图会重新读取公开数据和站内预览，请保留响应的 `no-store`，避免下架后继续从边缘缓存返回旧图。
 - 香港与 RackNerd 分别维护独立账号的 [Pixiv 授权池](moderation.md#多账号授权池)。Worker 保持 `web` 模式，同源回源固定到 `edge.pixiviz.xyz`。常规发布无需上传密钥，禁止用旧快照恢复授权或为同一账号启动第二个刷新进程。
 - D1 目录第 4 版提供[两个公开节点](node-migration.md#正式入口与节点)。确认两个正式站的 `/jdc` 都在 API、图片和下载列表中包含香港及 RackNerd，`sites` 和 `settings.migrateFrom` 均为空。不要用空服务列表的一体版模板覆盖现有配置。
 - 完成[线上验收](#线上验收)及[节点验收](node-migration.md#测速与验收)，核对首屏、图片下载、离线打开、邮件和账号同步。避免重新绑定[已下线的旧域名](node-migration.md#旧域名下线清单)。
@@ -135,25 +138,30 @@ RETURNING id, role;
 
 非敏感选项由 `PIXIVIZ_` 前缀的构建环境变量传入。例如 `PIXIVIZ_PIXIV_MODE=web` 生成 `PIXIV_MODE` 绑定。修改后重新构建。各独立服务与本机 `.dev.vars` 使用不带前缀的运行时名称。
 
-| 运行时名称                                                                   | 说明                                                                                                                                  |
-| ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `API_STORAGE`                                                                | 默认 `d1`。`off` 关闭快照和推荐。`r2` 为完整 Worker 增加私有 `ARCHIVE` 桶 `pixiviz-api`，保留 D1 推荐索引。参见[费用比较](storage.md) |
-| `RECOMMENDATIONS`                                                            | `off` 停用推荐及本地画师搜索，仍可保留 API 快照                                                                                       |
-| `PIXIV_MODE`、`PIXIV_USER_AGENT`                                             | 默认为 `auto`。授权来源与可用性见 [API 说明](moderation.md)                                                                           |
-| `DECISION_MODE`、`DECISION_MODEL`、`DECISION_SAMPLE`、`DECISION_DAILY_LIMIT` | [OpenRouter 审核](moderation.md#openrouter)开关、指定模型、低风险抽样比例和每日调用总上限                                             |
-| `DECISION_FREE_DAILY_LIMIT`、`DECISION_PAID_DAILY_LIMIT`                     | 分级模式的免费与付费请求上限，付费默认为 0                                                                                            |
-| `SEARCH_DISABLED`                                                            | `1` 暂停作品搜索、画师搜索和联想                                                                                                      |
-| `ALLOWED_ORIGINS`                                                            | API 和图片的浏览器跨域策略，默认 `*`，可配置逗号分隔的完整站点来源。生产建议显式指定站点                                              |
-| `JINDAN_MIRRORS`                                                             | 已授权的 HTTPS 配置镜像来源，以逗号分隔                                                                                               |
-| `PUBLIC_DIRECTORY`                                                           | D1 无活动版本时采用的公开 JSON，优先用 `/jdc` 动态发布                                                                                |
-| `SPONSOR_API`                                                                | 可选的 HTTPS 发电服务根路径，兼容 `/current` 和 `/allSponsors`。还需在目录里打开 `settings.sponsor`                                   |
+| 运行时名称                                                                   | 说明                                                                                                                                            |
+| ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `API_STORAGE`                                                                | 默认 `d1`。`off` 关闭快照、推荐和作品归档。`r2` 为完整 Worker 增加私有 `ARCHIVE` 桶 `pixiviz-api`，保留 D1 推荐索引。参见[费用比较](storage.md) |
+| `API_SNAPSHOT_DAILY_LIMIT`                                                   | Worker 默认 `auto`，也可指定非负整数，0 暂停写入。参见[日限额](storage.md#先控制写入)                                                           |
+| `ARTWORK_DAILY_LIMIT`                                                        | 仅启用作品库时生效。Worker 默认 `auto`，每日 50,000 次作品写入或续期，0 暂停新增和合包，保留读取和撤回                                          |
+| `IMAGE_CACHE_MAX_BYTES`、`IMAGE_TRANSFORM`、`IMAGE_CDN_VARY`                 | 首项调节 LRU。后两项仅限 Docker，控制本地转码及直连节点 CDN 的格式区分，参见[图片代理调节](#图片代理调节)                                       |
+| `RECOMMENDATIONS`                                                            | `off` 停用推荐及本地画师搜索，仍可保留 API 快照                                                                                                 |
+| `PIXIV_MODE`、`PIXIV_USER_AGENT`                                             | 默认为 `auto`。授权来源与可用性见 [API 说明](moderation.md)                                                                                     |
+| `DECISION_MODE`、`DECISION_MODEL`、`DECISION_SAMPLE`、`DECISION_DAILY_LIMIT` | [OpenRouter 审核](moderation.md#openrouter)开关、指定模型、低风险抽样比例和每日调用总上限                                                       |
+| `DECISION_FREE_DAILY_LIMIT`、`DECISION_PAID_DAILY_LIMIT`                     | 分级模式的免费与付费请求上限，付费默认为 0                                                                                                      |
+| `SEARCH_DISABLED`                                                            | `1` 暂停作品搜索、画师搜索和联想                                                                                                                |
+| `ALLOWED_ORIGINS`                                                            | API 和图片的浏览器跨域策略，默认 `*`，可配置逗号分隔的完整站点来源。生产建议显式指定站点                                                        |
+| `JINDAN_MIRRORS`                                                             | 已授权的 HTTPS 配置镜像来源，以逗号分隔                                                                                                         |
+| `PUBLIC_DIRECTORY`                                                           | D1 无活动版本时采用的公开 JSON，优先用 `/jdc` 动态发布                                                                                          |
+| `SPONSOR_API`                                                                | 可选的 HTTPS 发电服务根路径，兼容 `/current` 和 `/allSponsors`。还需在目录里打开 `settings.sponsor`                                             |
 
 敏感选项的**名称**填入 `PIXIVIZ_SECRETS`，内容经平台密钥管理或部署时 `--secrets-file` 提供。发信启用时 `AUTH_SECRET` 已自动声明。例如要启用模型和隔离风险计数，先设置 `PIXIVIZ_SECRETS=OPENROUTER_API_KEY,RISK_HASH_KEY`，再重新构建和上传对应生产密钥。不要将任何秘密写入公开配置、源文件或客户端环境。
 
-### R2 快照与 JinDan 镜像
+### R2 作品库、快照与 JinDan 镜像
 
-两项功能可以分别启用。先在目标 Cloudflare 账号开通 R2。如使用 Wrangler 操作远程资源，先确认 Wrangler 已获目标账号授权。
+三项功能可以分别启用。先在目标 Cloudflare 账号开通 R2。如使用 Wrangler 操作远程资源，先确认 Wrangler 已获目标账号授权。
 
+- 启用**长期作品库**前应用 `0011_artworks_pixiv.sql`，准备独立私有桶 `pixiviz-artworks`。一体站设置 `PIXIVIZ_ARTWORK_STORAGE=r2`，可保留 `PIXIVIZ_API_STORAGE=d1`，构建后预检应列出 `ARTWORKS`。独立 API Worker 在 `deploy/wrangler.api.jsonc` 中启用示例的 `ARTWORKS` 绑定。不要给 `works/v1/` 设置短期过期或公开访问。每个环境隔离数据库和桶，避免索引和对象错配。参见[长期作品库费用与回退](storage.md#按作品-id-长期保存)。
+- 启用作品库且 `PUBLIC_NODE` 被当前目录授权时，自动 API 请求先经站点 Worker 转发给该节点，便于归档和故障取回。手选节点仍然直连。直接访问独立 Docker 节点的结果不会自动进入站点作品库。
 - 要在 R2 保存 **API 快照**，在控制台或用 `npx wrangler r2 bucket create pixiviz-api` 创建私有桶，给 `public/v3/` 设置[对象生命周期](https://developers.cloudflare.com/r2/buckets/object-lifecycles/)，至少保留一天。主站构建前设置 `PIXIVIZ_API_STORAGE=r2`，确认预检列出 `ARCHIVE`。账号、公告和推荐索引继续使用原 D1。
 - 主站直接提供 `/jdc`。要为它增加**备用目录**，创建单独的 `jindan-public` 桶，按 [JinDan 镜像说明](https://github.com/backrunner/jindan#optional-mirror-on-cloudflare) 核对 `DIRECTORIES` 绑定和 `APP=pixiviz`。保持桶私有，由镜像 Worker 对外提供目录。不要把 API 快照或密钥放入该桶。
 
@@ -198,7 +206,29 @@ docker compose -f compose.image.yaml up -d --build
 
 [Caddy 自动 HTTPS](https://caddyserver.com/docs/automatic-https) 负责证书申请、续期及 HTTP 跳转。保留 `certificates` 和 `caddy-config` 卷。`DOMAIN=localhost` 可测试本地证书，公网证书需要 ACME 验证成功。应用容器没有直接发布端口。`TRUST_CADDY=1` 只应在应用仅能被可信反向代理访问时启用。
 
-API 卷 `api-data` 的 `/data/api.sqlite` 保存授权、审核和公开缓存。配置刷新凭据且未提供 `TOKEN_ENCRYPTION_KEY` 时，服务会在该卷创建权限受限的 `oauth.key`。建议生产环境通过独立密钥注入。备份时停写或使用 SQLite 一致性备份，并保护密钥。Docker 默认使用与 D1 相同的 SQLite 逻辑，支持 `d1` 和 `off` 两种存储值。镜像构建阶段打包，运行时只有对应的 Node 入口、Node 运行环境与许可文件。
+API 卷 `api-data` 的 `/data/api.sqlite` 保存授权、审核和公开缓存。配置刷新凭据且未提供 `TOKEN_ENCRYPTION_KEY` 时，服务会在该卷创建权限受限的 `oauth.key`。建议生产环境通过独立密钥注入。备份时停写或使用 SQLite 一致性备份，并保护密钥。Docker 默认使用与 D1 相同的 SQLite 逻辑，支持 `d1` 和 `off` 两种存储值。镜像构建阶段打包，API 和图片服务独立打包，只有图片容器安装 sharp 及其原生依赖。
+
+## 公开接口和图片缓存
+
+1. 发布前给一体站和独立 API Worker 的数据库应用 `0010_cache_budget_pixiv.sql`。核对[持久化日限额和费用估算](storage.md)。Docker 在启动时创建对应表。独立图片 Worker 无需 D1。
+2. Worker 通过 [Cache API](https://developers.cloudflare.com/workers/runtime-apis/cache/) 和 `waitUntil` 在当前机房缓存公开数据。域名、审核策略、数据源和节点版本参与隔离。API 使用规范化参数的摘要，同一预览路径的所有 Accept 共用一份源格式缓存。命中后仍检查撤回、来源和 CORS。不要在外层对整个 Worker 开启强制缓存，这会跳过检查。
+3. 使用 Cloudflare 代理直连 Docker 节点时，将 [两条节点 Cache Rules](../deploy/cache-rules.edge.json) 按给定顺序追加到目标区域的 `http_request_cache_settings` 阶段。按实际情况替换主机名，保留其他规则。先排除节点动态请求，再仅对指定公开 GET 采用源站 TTL。保留完整查询串和 Origin。按 [Vary 设置](https://developers.cloudflare.com/cache/how-to/cache-rules/settings/#vary) 为 Accept、Origin 选 passthrough，避免丢失 q=0 或串用跨域头。核对没有后续规则覆盖，清理旧节点图片缓存后再设置 `IMAGE_CDN_VARY=1` 并重建图片容器。仅发送 `Vary: Accept` 无法保证未配置的 CDN 正确分流，所以默认用 [Cloudflare-CDN-Cache-Control](https://developers.cloudflare.com/cache/concepts/cdn-cache-control/) 禁止在此类 CDN 共享协商响应。Worker 内部的源格式缓存和节点内存缓存无需这个开关。
+4. 核对同一预览带 `Accept: image/avif,image/webp`、`image/webp`、`*/*` 的响应，交替两个合法 Origin 重试。确认 Content-Type 与实际字节一致。直连 Docker 的协商预览需返回 `Vary: Accept`，通过 Worker 的同一图片应始终返回相同字节。受限来源还需包含 `Vary: Origin`。公开 API 查看 `X-Pixiviz-Edge: hit`，直连节点查看 `CF-Cache-Status`。外层 CDN 命中可能保留首次回源的 `X-Pixiviz-Cache: miss`。CDN 命中不会回源核对撤回，紧急撤回、调整跨域白名单或审核策略时及时清理该节点对应缓存，若需要每次查验就不要在节点前缓存响应。
+
+| 数据                                                         | 服务端复用范围                                                                                                                                |
+| ------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| 榜单、详情、相关、画师及动图元数据                           | Worker 内部最多复用到原快照失效，命中继续移除撤回作品。本地推荐单独缓存 60 秒。直连节点公开 JSON 浏览器 60 秒，共享缓存 180 秒                |
+| 公开目录、应用清单、公告                                     | 目录和清单共用最多 30 秒的公开配置。服务端授权仍查当前目录。公告最多 15 秒，受公告到期时间限制，保留 ETag。管理操作会清除本域名当前机房的副本 |
+| 公开发电名录                                                 | 仅缓存已过滤的页面展示字段 60 秒，按上游、审核策略、本月或全部区分。每次仍查目录是否开放                                                      |
+| 预览、头像、背景                                             | 只接收已知长度、完整的 200 响应，单张最多 3 MiB，缓存 300 秒。进程或 isolate 内先查字节 LRU，再查 Cloudflare。命中提升优先级，过期时间不顺延  |
+| 原图、动图 ZIP、下载、Range、条件请求、HEAD                  | 跳过预览缓存和转码，流式传输，保留源文件分段和校验语义。原图和 ZIP 不进 Service Worker                                                        |
+| 搜索、联想、账号、管理、健康检查、错误、仅本地审核、过期兜底 | 不进共享边缘缓存。搜索仍执行风险检查。健康检查直达服务。账号与管理页面始终私有                                                                |
+
+### 图片代理调节
+
+- `IMAGE_CACHE_MAX_BYTES` 控制每个实例的 LRU 正文字节上限，0 关闭内存层，最多 512 项。Docker 默认 32 MiB，上限 512 MiB。一体站构建用 `PIXIVIZ_IMAGE_CACHE_MAX_BYTES`，独立 Worker 用 `IMAGE_CACHE_MAX_BYTES`，默认 4 MiB，上限 8 MiB。额外限制并发缓冲的输入总量为 6 MiB。头部、响应副本和编码器另占内存。[Worker 内存限制](https://developers.cloudflare.com/workers/platform/limits/#memory) 为每个 isolate 128 MB。
+- Docker 默认对客户端明确支持的静态 JPEG、PNG 预览尝试 WebP 或 AVIF。按 Accept 权重选择，同权时优先 AVIF。sharp 最多并行 2 次，输入不超过 4,194,304 像素。忙碌、失败、输出变大或禁止转换时原样返回。设置 `IMAGE_TRANSFORM=off` 可关闭。
+- 一体站和独立图片 Worker 的 `/image/` 代理都按源格式流式透传，不调用图片转换服务。预览在后台读取一份受大小限制的副本，只有长度完整才写缓存。经 Worker 回源到固定的自部署节点时，普通预览使用 `Accept: */*`，显式下载保留 `application/octet-stream`。响应声明 `no-transform`。客户端要获得自部署转码，在目录的 `images` 项中直接选择节点。
 
 ## 验收
 
@@ -208,7 +238,7 @@ API 卷 `api-data` 的 `/data/api.sqlite` 保存授权、审核和公开缓存�
 npm ci
 npm run check
 npm test
-PIXIVIZ_API_STORAGE=r2 PIXIVIZ_MAIL_FROM=login@example.org npm run test:cloudflare
+PIXIVIZ_API_STORAGE=r2 PIXIVIZ_ARTWORK_STORAGE=r2 PIXIVIZ_MAIL_FROM=login@example.org npm run test:cloudflare
 npm run test:cloudflare
 ```
 

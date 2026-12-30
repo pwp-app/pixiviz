@@ -42,6 +42,7 @@ export async function verifyMedia(path: string, env: ReadOptions, signal: AbortS
       remember(id, false);
       throw new Failure(403, 'filtered');
     }
+    if (current === 'local-only') return current;
     if (current === true) return;
   }
   if (cached?.allowed && cached.expires > Date.now()) return;
@@ -68,6 +69,7 @@ export async function verifyMedia(path: string, env: ReadOptions, signal: AbortS
     risky(data)
   ) {
     remember(id, false);
+    await env.onDeny?.(id);
     throw new Failure(403, 'filtered');
   }
   remember(id, true);

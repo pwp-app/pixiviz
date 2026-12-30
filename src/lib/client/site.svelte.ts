@@ -7,6 +7,7 @@ import { applyTheme, choices, get, readTheme, set, templates, type Theme } from 
 import { UserLibrary } from './library.svelte';
 import { Downloads } from './downloads.svelte';
 import { healthChecks } from './nodes';
+import { enableApiCache, isWorkSuppressed, onSuppressed, resetApiCache } from './api-cache';
 
 export type Panel =
   | 'settings'
@@ -16,7 +17,6 @@ export type Panel =
   | 'notices'
   | 'install'
   | 'import'
-  | 'privacy'
   | 'nodes'
   | 'search'
   | null;
@@ -43,6 +43,11 @@ export class AppState {
   templates = $state({ singleFileName: '{title}-{id}', multiFileName: '{title}-{id}-{index}' });
   choices = $state(automatic());
   #healthVersion = $state(0);
+  #blockedVersion = $state(0);
+  isBlocked(id: number) {
+    void this.#blockedVersion;
+    return isWorkSuppressed(id);
+  }
   // Read the latest ranking for new work, without invalidating every image
   // in the gallery when a background measurement finishes.
   images = $derived(nodes(this.config, 'images', this.choices.images));
@@ -97,13 +102,15 @@ export class AppState {
     this.#feedAt = Date.now();
     this.loadingNotices = true;
     try {
-      const response = await fetch('/announcements', {
+      const init: RequestInit & { priority?: 'low' } = {
         credentials: 'omit',
         mode: 'same-origin',
         redirect: 'error',
         cache: 'no-cache',
+        priority: 'low',
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]),
-      });
+      };
+      const response = await fetch('/announcements', init);
       if (!response.ok) throw new Error('notices_unavailable');
       const value = await response.json();
       if (!Array.isArray(value?.announcements)) throw new Error('notices_unavailable');
@@ -129,6 +136,7 @@ export class AppState {
   choose(key: Service, value: string) {
     this.choices[key] = value;
     set('pixiviz-nodes', JSON.stringify(this.choices));
+    if (key === 'api') void resetApiCache();
     publish(this.config, this.choices);
   }
   #read() {
@@ -164,7 +172,7 @@ export class AppState {
         initial: this.config,
         decode: decodeSettings,
       });
-      this.config = result.directory;
+      this.config = { ...result.directory, viaSite: this.#boot.directory.viaSite };
       this.discovery = result.source;
       publish(this.config, this.choices);
     } catch {
@@ -234,6 +242,8 @@ export class AppState {
   mount() {
     this.#abort = new AbortController();
     const { signal } = this.#abort;
+    enableApiCache();
+    const unsubscribeBlocked = onSuppressed(() => this.#blockedVersion++);
     if (healthChecks) healthChecks.changed = () => this.#healthVersion++;
     this.#read();
     void this.user.open();
@@ -294,6 +304,7 @@ export class AppState {
       { signal },
     );
     return () => {
+      unsubscribeBlocked();
       clearInterval(timer);
       if (healthChecks) {
         healthChecks.stop();

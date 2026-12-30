@@ -114,6 +114,7 @@ async function search(page: Page, word: string, author = false) {
 
 test('dynamic cover, floating navigation, masonry pagination and return from the top-aligned detail', async ({
   page,
+  isMobile,
 }) => {
   const { pages, errors } = await galleryPage(page);
   await page.getByRole('navigation', { name: '主导航' }).getByRole('link', { name: '发现' }).click();
@@ -151,7 +152,19 @@ test('dynamic cover, floating navigation, masonry pagination and return from the
   await page.getByRole('link', { name: /^查看作品 湖上 145，/ }).click();
   await expect(page.locator('h1')).toHaveText('湖上 145');
   await expect.poll(async () => Math.abs((await page.locator('.stage').boundingBox())!.y)).toBeLessThan(1);
-  await page.getByRole('button', { name: '返回', exact: true }).click();
+  if (isMobile) {
+    await expect(page.locator('.stage .float')).toBeHidden();
+    await expect(page.locator('.stage .expand')).toBeHidden();
+    await page.goBack();
+  } else {
+    await page.mouse.move(2, 400);
+    await expect(page.locator('.stage .float')).toHaveCSS('opacity', '0');
+    await expect(page.locator('.stage .expand')).toHaveCSS('opacity', '0');
+    await page.locator('.stage').hover();
+    await expect(page.locator('.stage .float')).toHaveCSS('opacity', '1');
+    await expect(page.locator('.stage .expand')).toHaveCSS('opacity', '1');
+    await page.getByRole('button', { name: '返回', exact: true }).click();
+  }
   await expect(page.locator('article')).toHaveCount(60);
   expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(200);
   await backToTop(page, 'restored');
@@ -159,22 +172,108 @@ test('dynamic cover, floating navigation, masonry pagination and return from the
   expect(errors).toEqual([]);
 });
 
-test('search, artwork pages, original viewer, folder, QR code and multipart ZIP', async ({ page }) => {
+test('blocked searches and autocomplete stay local and do not echo rejected terms', async ({ page }) => {
+  const { pages, errors } = await galleryPage(page);
+  const blocked = 'Ｒ\u115f１８';
+  if ((page.viewportSize()?.width ?? 0) <= 940) await page.getByRole('button', { name: '打开搜索' }).click();
+  const field = page.getByRole('combobox', { name: '搜索插画' });
+  await field.fill(blocked);
+  await expect(page.getByText('暂无建议，按回车搜索')).toBeVisible();
+  await field.press('Enter');
+  await expect(page.getByText('此内容不在本站的公开展示范围内。')).toBeVisible();
+  await expect(page.locator('h1')).toHaveText('作品搜索');
+  await expect(page.locator('header search input:not([readonly])')).toHaveValue('');
+  expect(pages.filter((path) => path.includes('search'))).toEqual([]);
+  expect(errors).toEqual([]);
+
+  for (const path of ['/search/', '/usearch/']) {
+    const result = await page.goto(path + 'R18');
+    expect(result?.headers()['x-robots-tag']).toBe('noindex');
+    expect(result?.headers()['cache-control']).toBe('private, no-store');
+    await expect(page.getByText('此内容不在本站的公开展示范围内。')).toBeVisible();
+    await expect(page).not.toHaveTitle(/R18/);
+    await expect(page.locator('main')).not.toContainText('R18');
+    await expect(page.locator('header search input:not([readonly])')).toHaveValue('');
+  }
+});
+
+test('resubmitting a search requires a new decision and clears earlier results on denial', async ({
+  page,
+}) => {
+  await galleryPage(page);
+  let calls = 0;
+  await page.route('**/v1/illust/search?**', (route) => {
+    calls++;
+    const gallery = { illusts: [art(455)], has_more: false };
+    return route.fulfill({
+      headers: { 'cache-control': 'private, no-store' },
+      json: calls === 1 ? gallery : { ...gallery, error: 'moderation_unavailable' },
+    });
+  });
+  await search(page, 'lakes');
+  await expect(page.locator('article')).toHaveCount(1);
+  const field = page.getByRole('combobox', { name: '搜索插画' }).filter({ visible: true });
+  await expect(field).toHaveValue('lakes');
+  await field.press('Enter');
+  await expect(page.getByText('内容审核服务暂时不可用，请稍后重试。')).toBeVisible();
+  await expect(page.locator('article')).toHaveCount(0);
+  await expect(page.locator('h1')).toHaveText('作品搜索');
+  expect(calls).toBe(2);
+});
+
+test('artist search never shows a mandatory review result marked local-only', async ({ page }) => {
+  await galleryPage(page);
+  let calls = 0;
+  await page.route('**/v1/user/search?**', (route) => {
+    calls++;
+    return route.fulfill({
+      headers: { 'x-pixiviz-review': 'local-only' },
+      json: { user_previews: [{ user: artist, illusts: [] }], has_more: false },
+    });
+  });
+  await search(page, '内衣', true);
+  await expect(page.getByText('内容审核服务暂时不可用，请稍后重试。')).toBeVisible();
+  await expect(page.locator('article')).toHaveCount(0);
+  await expect(page.locator('h1')).toHaveText('画师搜索');
+  expect(calls).toBe(1);
+});
+
+test('search, artwork pages, original viewer, folder, QR code and multipart ZIP', async ({
+  page,
+  isMobile,
+}) => {
   const { errors } = await galleryPage(page);
   await search(page, '湖');
   await expect(page.locator('article')).toHaveCount(9);
   await page.getByRole('link', { name: '查看作品 湖上 71', exact: true }).click();
-  await page.getByRole('button', { name: '下一页', exact: true }).click();
-  await expect(page.getByText('2 / 3', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: '大图模式' }).click();
   const dialog = page.getByRole('dialog');
-  await expect(dialog).toBeVisible();
-  await dialog.getByRole('button', { name: '放大', exact: true }).click();
-  await expect(dialog.getByText('150%')).toBeVisible();
-  await page.keyboard.press('ArrowRight');
-  await expect(dialog.getByText('3 / 3')).toBeVisible();
-  await page.keyboard.press('Escape');
-  await expect(dialog).toHaveCount(0);
+  if (isMobile) {
+    await expect(page.locator('.stage .pager')).toBeHidden();
+    await page.getByRole('navigation', { name: '作品分页' }).getByRole('button', { name: '第 2 页' }).click();
+    await page.getByRole('button', { name: '放大查看作品' }).click();
+    await expect(dialog).toBeVisible();
+    await expect(dialog.locator('.controls')).toBeHidden();
+    await expect(dialog.locator('.close')).toBeHidden();
+    await page.keyboard.press('ArrowRight');
+    await page.goBack();
+    await expect(dialog).toHaveCount(0);
+    await expect(page).toHaveURL(/\/pic\/71$/);
+  } else {
+    await page.locator('.stage').hover();
+    await page.getByRole('button', { name: '下一页', exact: true }).click();
+    await expect(page.getByText('2 / 3', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: '放大查看作品' }).click();
+    await expect(dialog).toBeVisible();
+    await expect(dialog.locator('.controls')).toHaveCSS('opacity', '0');
+    await page.mouse.move(200, 200);
+    await expect(dialog.locator('.controls')).toHaveCSS('opacity', '1');
+    await dialog.getByRole('button', { name: '放大', exact: true }).click();
+    await expect(dialog.getByText('150%')).toBeVisible();
+    await page.keyboard.press('ArrowRight');
+    await expect(dialog.getByText('3 / 3')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+  }
   await page.getByRole('button', { name: '选择收藏夹' }).click();
   await page.getByLabel('新收藏夹名称').fill('水彩');
   await page.getByRole('button', { name: '新建并收藏' }).click();
@@ -271,7 +370,10 @@ test('a mobile download link selects the right page and places the action before
     link.click();
     link.remove();
   });
-  await expect(page.getByText('2 / 3', { exact: true })).toBeVisible();
+  await expect(
+    page.getByRole('navigation', { name: '作品分页' }).getByRole('button', { name: '第 2 页' }),
+  ).toHaveAttribute('aria-current', 'page');
+  if (!isMobile) await expect(page.getByText('2 / 3', { exact: true })).toBeVisible();
   await expect(page.getByText('当前为第 2 页，点按下方按钮保存原图。')).toBeVisible();
   const download = page.getByRole('button', { name: '下载当前页', exact: true });
   const more = page.getByRole('button', { name: '展开简介' });
@@ -401,5 +503,41 @@ test('back to top follows search, artist, ranking and related results without lo
   await expect(page.getByRole('heading', { name: '相关作品' })).toBeVisible();
   await backToTop(page);
   await expect.poll(async () => Math.abs((await page.locator('.stage').boundingBox())!.y)).toBeLessThan(1);
+  expect(errors).toEqual([]);
+});
+
+test('directional and shared-element view transitions run cleanly across routes', async ({ page }) => {
+  const { errors } = await galleryPage(page);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('link', { name: '发现' }).click();
+  await expect(page.locator('article')).toHaveCount(30);
+  await expect(page.locator('article .preview img.fade.loaded').first()).toHaveCSS('opacity', '1');
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('link', { name: '排行榜' }).click();
+  await expect(page.locator('h1')).toHaveText('排行榜');
+  await page.getByRole('link', { name: /^查看作品 湖上 101，/ }).click();
+  await expect(page.locator('h1')).toHaveText('湖上 101');
+  await expect(page.locator('[style*="view-transition-name"]')).toHaveCount(0);
+  await page.goBack();
+  await expect(page.locator('h1')).toHaveText('排行榜');
+  await expect(page.locator('[style*="view-transition-name"]')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test('out-of-scope works are filtered from feeds and validated API responses hit local cache directly', async ({
+  page,
+}) => {
+  const { pages, errors } = await galleryPage(page);
+  await page.route('**/image/**102_p0**', (route) =>
+    route.fulfill({ status: 403, json: { error: 'filtered', sensitive: true } }),
+  );
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('link', { name: '排行榜' }).click();
+  await expect(page.locator('article')).toHaveCount(29);
+  await expect(page.getByRole('link', { name: /^查看作品 湖上 102，/ })).toHaveCount(0);
+  const before = pages.filter((entry) => entry === 'illust/rank-1').length;
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('link', { name: '收藏夹' }).click();
+  await expect(page.getByText('还没有收藏作品')).toBeVisible();
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('link', { name: '排行榜' }).click();
+  await expect(page.locator('article')).toHaveCount(29);
+  expect(pages.filter((entry) => entry === 'illust/rank-1').length).toBe(before);
   expect(errors).toEqual([]);
 });

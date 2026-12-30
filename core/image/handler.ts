@@ -1,7 +1,8 @@
-import type { PreviewCache } from './cache';
+import { previewLimit, previewRequest, type PreviewCache } from './cache';
+import { preferredFormat, type Convert } from './format';
 import { verifyMedia } from '../safety/media';
 import { Failure, fetchRead, readOnly, statusFailure, type ReadOptions } from '../http';
-import { validPath } from '../images';
+import { isDownloadPath, validPath } from '../images';
 import { identifyNodeRequest } from '../node-headers';
 
 const forwarded = ['etag', 'last-modified', 'accept-ranges', 'content-range', 'content-length'];
@@ -9,10 +10,19 @@ const limit = 128 * 1024 * 1024;
 
 export function imageProxy(
   request: Request,
-  env: ReadOptions & { previews?: PreviewCache; imageNode?: string } = {},
+  env: ReadOptions & {
+    previews?: PreviewCache;
+    imageNode?: string;
+    imagePolicy?: () => string;
+    convert?: Convert;
+  } = {},
 ) {
   return readOnly(request, env, async (url) => {
-    if (url.pathname === '/image/health') return Response.json({ ok: true, service: 'image-proxy' });
+    if (url.pathname === '/image/health')
+      return Response.json(
+        { ok: true, service: 'image-proxy' },
+        { headers: { 'cache-control': 'no-store' } },
+      );
     if (!url.pathname.startsWith('/image/')) throw new Failure(404, 'not_found');
     const path = url.pathname.slice('/image'.length);
     if (!validPath(path) || url.search) throw new Failure(400, 'invalid_image');
@@ -27,11 +37,28 @@ export function imageProxy(
       const value = request.headers.get(key);
       if (value && value.length <= 256) headers.set(key, value);
     }
-    await verifyMedia(path, env, request.signal);
-    const key = env.previews?.key(request, path);
+    const verdict = await verifyMedia(path, env, request.signal);
+    const preview = verdict !== 'local-only' && previewRequest(request, path);
+    const varies = !isDownloadPath(path) && /\.(?:png|jpe?g)$/i.test(path) && !!env.convert && !env.imageNode;
+    const format = preview && varies ? preferredFormat(request.headers.get('accept')) : undefined;
+    // A Worker always requests source bytes, including from a pinned Docker
+    // node. Only direct requests to the self-hosted service negotiate a codec.
+    if (env.imageNode) {
+      headers.set(
+        'accept',
+        request.headers.get('accept') === 'application/octet-stream' ? 'application/octet-stream' : '*/*',
+      );
+    }
+    const key = preview
+      ? env.previews?.key(request, path, format, env.imagePolicy?.() ?? env.imageNode)
+      : undefined;
+    const deliver = (response: Response) => {
+      if (varies) response.headers.append('vary', 'Accept');
+      return response;
+    };
     if (key) {
       const cached = await env.previews!.read(key);
-      if (cached) return cached;
+      if (cached) return deliver(cached);
     }
     const upstream = await fetchRead(
       env,
@@ -50,10 +77,22 @@ export function imageProxy(
       void upstream.body?.cancel();
       throw statusFailure(upstream);
     }
+    const length = Number(upstream.headers.get('content-length'));
+    const cacheable =
+      preview &&
+      status === 200 &&
+      Number.isSafeInteger(length) &&
+      length > 0 &&
+      length <= previewLimit &&
+      !upstream.headers.has('content-range') &&
+      !/no-store|private|no-cache/i.test(upstream.headers.get('cache-control') || '') &&
+      upstream.headers.get('x-pixiviz-review') !== 'local-only';
     const responseHeaders = new Headers({
       'content-security-policy': "default-src 'none'; sandbox",
       'cross-origin-resource-policy': 'cross-origin',
-      'cache-control': status === 416 ? 'no-store' : 'public, max-age=300, s-maxage=300',
+      'cache-control': cacheable
+        ? 'public, max-age=300, s-maxage=300, no-transform'
+        : 'no-store, no-transform',
     });
     for (const key of forwarded) {
       const value = upstream.headers.get(key);
@@ -62,14 +101,18 @@ export function imageProxy(
     if (status === 304 || status === 416) {
       void upstream.body?.cancel();
       responseHeaders.delete('content-length');
-      return new Response(null, { headers: responseHeaders, status });
+      return deliver(new Response(null, { headers: responseHeaders, status }));
     }
     const mime = upstream.headers.get('content-type')?.split(';')[0].trim().toLowerCase() || '';
     const zip = path.endsWith('.zip');
     const valid = zip
       ? ['application/zip', 'application/x-zip-compressed', 'application/octet-stream'].includes(mime)
       : /^image\/(?:png|jpeg|jpg|webp|gif|avif)$/.test(mime);
-    if (!valid || Number(responseHeaders.get('content-length')) > limit) {
+    if (
+      !valid ||
+      (responseHeaders.has('content-length') &&
+        (!Number.isSafeInteger(length) || length < 0 || length > limit))
+    ) {
       void upstream.body?.cancel();
       throw new Failure(502, 'invalid_image_response');
     }
@@ -89,7 +132,11 @@ export function imageProxy(
           )
         : upstream.body;
     const result = new Response(body, { headers: responseHeaders, status });
-    if (key) env.previews!.write(key, result);
-    return result;
+    if (!key || !cacheable) return deliver(result);
+    const convert =
+      env.imageNode || /no-transform/i.test(upstream.headers.get('cache-control') || '')
+        ? undefined
+        : env.convert;
+    return deliver(await env.previews!.write(key, result, format, convert));
   });
 }

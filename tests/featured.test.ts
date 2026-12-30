@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { artwork } from '../core/pixiv/normalize';
 import { featured } from '../src/lib/featured';
 import { coverResponse } from '../src/lib/server/cover-response';
-import { art } from './fixtures';
+import { art, pagePath } from './fixtures';
 
 test('home hydration only needs five distinct covers and keeps the same ordering', async () => {
   const ranked = [art(41000, { height: 600 })];
@@ -48,4 +49,24 @@ test('late covers are discarded after cache warming without changing the first r
   );
   await warming;
   assert.equal(cancelled, true);
+});
+
+test('app-mode cropped large URLs upgrade to full 1200px masters and wide covers expose original sources', () => {
+  const path = pagePath(51001);
+  const normalized = artwork({
+    ...art(51001, { width: 2400, height: 1350 }),
+    image_urls: {
+      medium: 'https://i.pximg.net/c/540x540_70/img-master' + path + '_p0_master1200.jpg',
+      large: 'https://i.pximg.net/c/600x1200_90_webp/img-master' + path + '_p0_master1200.webp',
+    },
+  });
+  assert.ok(normalized);
+  assert.equal(normalized.image_urls.large, 'https://i.pximg.net/img-master' + path + '_p0_master1200.jpg');
+
+  const wide = art(51002, { width: 2560, height: 1440 });
+  const oversized = art(51003, { width: 6000, height: 4000 });
+  const slides = featured([wide, oversized], []);
+  assert.equal(slides[0].src, wide.image_urls.large);
+  assert.equal(slides[0].original, wide.meta_single_page.original_image_url);
+  assert.equal(slides[1].original, undefined);
 });

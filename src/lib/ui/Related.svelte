@@ -17,6 +17,7 @@
   const app = context();
   let start = $state(0);
   let items = $state.raw<Gallery['illusts']>([]);
+  let visibleItems = $derived(items.filter((item) => !app.isBlocked(item.id)));
   let more = $state(true);
   let loading = $state(false);
   let error = $state(false);
@@ -60,11 +61,11 @@
     if (loading) return;
     // Upstream page one may contain only works already recommended from
     // the local catalog. Skip one duplicate batch without an unbounded loop.
-    for (let attempt = 0; start + size >= items.length && more && attempt < 2; attempt++) {
+    for (let attempt = 0; start + size >= visibleItems.length && more && attempt < 2; attempt++) {
       await load();
       if (error || controller.signal.aborted) return;
     }
-    if (start + size < items.length) start += size;
+    if (start + size < visibleItems.length) start += size;
   }
   onMount(() => {
     if (!first?.value) void load();
@@ -94,7 +95,7 @@
         <button
           class="icon"
           aria-label="下一组相关作品"
-          disabled={loading || (start + size >= items.length && !more)}
+          disabled={loading || (start + size >= visibleItems.length && !more)}
           onclick={next}
         >
           <Right size={19} />
@@ -106,9 +107,14 @@
     <Feed route="illust/related" params={{ id }} initial={first} />
   {:else}
     <div class="tiles">
-      {#each items.slice(start, start + size) as work (work.id)}
-        <a aria-label={work.title} href={'/pic/' + work.id} title={work.title}>
-          <Picture src={work.image_urls.medium} fallback={work.image_urls.large} alt={work.title} />
+      {#each visibleItems.slice(start, start + size) as work (work.id)}
+        <a data-art-id={work.id} aria-label={work.title} href={'/pic/' + work.id} title={work.title}>
+          <Picture
+            src={work.image_urls.medium}
+            fallback={work.image_urls.large}
+            blurhash={work.image_urls.blurhash}
+            alt={work.title}
+          />
         </a>
       {:else}
         {#if loading}
@@ -119,7 +125,7 @@
       {/each}
     </div>
     {#if error}<button class="link" onclick={load}>重新获取相关作品</button>
-    {:else if !loading && !items.length}<small class="muted">暂无相关作品</small>{/if}
+    {:else if !loading && !visibleItems.length}<small class="muted">暂无相关作品</small>{/if}
   {/if}
 </section>
 

@@ -22,6 +22,7 @@ export interface Images {
   large: string;
   original?: string;
   square_medium?: string;
+  blurhash?: string;
 }
 
 export interface Artwork {

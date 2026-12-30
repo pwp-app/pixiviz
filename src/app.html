@@ -30,6 +30,27 @@
         document.documentElement.setAttribute('theme', dark ? 'dark' : 'light');
       } catch {}
 
+      // Start before the first SSR image. The browser can fetch and paint the
+      // cover without waiting for hydration, but never paint a partial scan.
+      document.documentElement.classList.add('js');
+      document.addEventListener(
+        'load',
+        async ({ target: img }) => {
+          if (!(img instanceof HTMLImageElement) || !img.classList.contains('fade')) return;
+          const src = img.src;
+          try {
+            await img.decode?.();
+          } catch {
+            // Some decoders reject even after a successful load. Only a
+            // complete, usable image of the same resource may be revealed.
+          }
+          if (!img.isConnected || img.src !== src || !img.complete || !img.naturalWidth) return;
+          img.classList.add('loaded');
+          img.dispatchEvent(new Event('pixiviz:decoded'));
+        },
+        true,
+      );
+
       // Only header buttons that open local panels can be tapped before
       // hydration. Do not replay submissions, downloads or links.
       (() => {
@@ -50,7 +71,7 @@
     </script>
     %sveltekit.head%
   </head>
-  <body data-sveltekit-preload-code="hover">
+  <body data-sveltekit-preload-code="hover" data-sveltekit-preload-data="tap">
     <div style="display: contents">%sveltekit.body%</div>
   </body>
 </html>

@@ -2,6 +2,8 @@
   import { snapshot } from '$app/navigation';
   import { safeLink } from '#core/contracts.ts';
   import { numberText } from '#lib/links.ts';
+  import { shareText } from '#lib/seo.ts';
+  import Seo from '#lib/ui/Seo.svelte';
   import Avatar from '#lib/ui/Avatar.svelte';
   import Picture from '#lib/ui/Picture.svelte';
   import Description from '#lib/ui/Description.svelte';
@@ -19,14 +21,26 @@
   });
   let details = $derived(data.profile.value?.profile);
   let user = $derived(data.profile.value?.user);
+  const artist = $derived(user ? shareText(user.name, '画师 ' + user.id) : '');
+  const cover = $derived(data.works.value?.illusts.find((item) => item.user.id === user?.id));
   let total = $derived((details?.total_illusts || 0) + (details?.total_manga || 0));
 </script>
 
-<svelte:head>
-  <title>{user?.name || '画师'} | Pixiviz</title>
-  <meta property="og:title" content={user?.name || '画师'} />
-  <meta name="description" content={user?.comment?.slice(0, 130) || '发现画师的更多作品'} />
-</svelte:head>
+{#if details && user}
+  <Seo
+    type="profile"
+    card={'artist/' + user.id}
+    imageAlt={cover && user.name + ' 的作品《' + cover.title + '》'}
+    path={'/artist/' + user.id}
+    title={artist + ' 的作品与简介'}
+    description={'浏览 ' +
+      artist +
+      ' 的插画和漫画。' +
+      shareText(user.comment, '查看画师简介，发现更多作品。')}
+  />
+{:else}
+  <Seo card="profile" description="这位画师的主页暂时无法展示。" />
+{/if}
 <div class="wrap">
   {#if details && user}
     {#if details.background_image_url}
@@ -61,7 +75,7 @@
               X<Link size={15} />
             </a>{/if}
           <a class="btn" href={'https://www.pixiv.net/users/' + user.id} target="_blank" rel="noreferrer">
-            Pixiv<Link size={16} />
+            原站主页<Link size={16} />
           </a>
         </div>
       </div>

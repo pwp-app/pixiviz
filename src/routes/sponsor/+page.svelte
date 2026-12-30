@@ -2,12 +2,20 @@
   import type { PageProps } from './$types';
   import { context } from '#lib/client/site.svelte.ts';
   import Empty from '#lib/ui/Empty.svelte';
+  import Seo from '#lib/ui/Seo.svelte';
   import Heart from '@lucide/svelte/icons/heart';
   let { data }: PageProps = $props();
   const app = context();
 </script>
 
-<svelte:head><title>发电名录 | Pixiviz</title></svelte:head>
+<Seo
+  card={data.all ? 'supporters' : 'sponsor'}
+  title={(data.all ? '全部' : '本月') + '发电名录'}
+  description={!data.enabled
+    ? '本站暂未开放发电名录。'
+    : '感谢支持 Pixiviz 的每一位发电员。查看' + (data.all ? '历年' : '本月') + '支持者名单和累计发电量。'}
+  path={data.all ? '/sponsor?all=1' : '/sponsor'}
+/>
 <div class="wrap">
   <div class="heading">
     <h1>发电名录</h1>
@@ -39,14 +47,19 @@
     <ul>
       {#each data.info.list as sponsor, i (i)}
         <li class={{ top: !data.all && sponsor.value >= 50 }}>
-          {#if sponsor.avatar}<img
-              src={sponsor.avatar}
-              alt=""
-              referrerpolicy="no-referrer"
-              width="45"
-              height="45"
-              loading="lazy"
-            />{/if}
+          {#if sponsor.avatar}
+            {#key sponsor.avatar}
+              <img
+                class="fade"
+                src={sponsor.avatar}
+                alt=""
+                referrerpolicy="no-referrer"
+                width="45"
+                height="45"
+                loading="lazy"
+              />
+            {/key}
+          {/if}
           <div class="ellipsis">
             <strong>{sponsor.name}</strong>
             <p class="help">{sponsor.value} kWh</p>

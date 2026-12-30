@@ -10,6 +10,7 @@
   import Database from '@lucide/svelte/icons/database-backup';
   import Cloud from '@lucide/svelte/icons/cloud';
   import Info from '@lucide/svelte/icons/info';
+  import Terms from '@lucide/svelte/icons/file-text';
   import Install from '@lucide/svelte/icons/smartphone';
   import Download from '@lucide/svelte/icons/arrow-down-to-line';
   import X from '@lucide/svelte/icons/x';
@@ -34,7 +35,6 @@
     install: '安装 Pixiviz',
     import: '导入与备份',
     data: '数据管理',
-    privacy: '隐私说明',
     nodes: '服务节点',
     search: '搜索',
   };
@@ -51,7 +51,6 @@
     { id: 'nodes', icon: Cloud },
     { id: 'notices', icon: Bell },
     { id: 'install', icon: Install },
-    { id: 'privacy', icon: Info },
   ] as const;
   const statuses = {
     queued: '排队中',
@@ -138,6 +137,8 @@
                 <ArrowRight size={17} />
               </button>
             {/each}
+            <a href="/privacy"><Info size={18} />隐私说明<ArrowRight size={17} /></a>
+            <a href="/tos"><Terms size={18} />服务条款<ArrowRight size={17} /></a>
           </div>
           <hr class="rule" />
           <div class="extras">
@@ -158,37 +159,12 @@
       {:else if app.panel === 'search'}
         <div class="stack">
           <Search mobile />
-          <p class="help">支持输入作品或画师的数字 ID，也可以粘贴 Pixiv 链接。</p>
+          <p class="help">可以输入作品或画师的数字 ID，也可以粘贴原作或画师主页链接。</p>
         </div>
       {:else if app.panel === 'account'}
         <Account startImport={(step) => show('import', step)} manage={() => show('data')} {close} />
       {:else if app.panel === 'import' || app.panel === 'data'}
         <p role="status">正在打开本机记录…</p>
-      {:else if app.panel === 'privacy'}
-        <div class="stack copy">
-          <h3>浏览与存储</h3>
-          <p>
-            浏览记录和收藏默认保存在此浏览器。安装后，设备还会暂存应用资源与部分已浏览的缩略图，方便离线访问。在共用设备上请及时清除站点数据。
-          </p>
-          <h3>服务与审核</h3>
-          <p>
-            作品数据和图片来自
-            Pixiv。访问作品或搜索时，所选节点和上游会收到所需的编号或关键词。站点会过滤成人分级和风险标签。
-          </p>
-          <p>
-            启用智能审核的节点会将作品文字信息和抽中的搜索词交给 OpenRouter
-            分类。近期风险较高的请求将增加抽检频率。计数只保留短期匿名标识，不向模型发送账号、IP、同步内容或浏览历史。
-          </p>
-          <h3>可选同步</h3>
-          <p>
-            登录后，设备在本地加密收藏和历史再上传。服务器保存邮箱、会话摘要、加密副本和受服务端密钥保护的同步密钥。登录时会向你的邮箱发送一次性验证码。旧版
-            Pixland
-            没有绑定邮箱。只有你选择读取时，浏览器才会向旧服务发送查找标识和本站域名。旧密码仅在本机使用。导入时可以分别选择收藏和历史，确认后才会合并。在「数据管理」中可清空账号记录、注销账号，或单独清除本机访客记录。
-          </p>
-          <a class="link" href="https://www.pixiv.net/terms/" target="_blank" rel="noreferrer">
-            Pixiv 使用条款<ArrowUp size={16} />
-          </a>
-        </div>
       {:else if app.panel === 'install'}
         <div class="stack">
           {#if app.installed}<p>你已经在使用独立窗口版 Pixiviz。</p>
@@ -329,6 +305,7 @@
     color: var(--muted);
   }
   .menu :global(svg:last-child) {
+    margin-inline-start: auto;
     color: var(--muted);
   }
   .extras {
@@ -358,10 +335,6 @@
     display: block;
     margin-top: 5px;
     accent-color: var(--rose);
-  }
-  .copy {
-    gap: 12px;
-    font-size: 14px;
   }
   p {
     line-height: 1.8;

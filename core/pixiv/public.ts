@@ -1,7 +1,7 @@
 import { isObject, type Payload, type Route } from '../contracts';
 import { Failure } from '../http';
-import { restricted, riskyTag } from '../safety/metadata';
-import { animation, artwork, gallery, previews, profile } from './normalize';
+import { restricted } from '../safety/metadata';
+import { animation, artwork, gallery, previews, profile, suggestions } from './normalize';
 
 // Reconstruct from the allow-listed shape instead of trusting stored JSON.
 // An old policy, a partial write or a manually edited object must never become
@@ -11,8 +11,7 @@ export function restorePublic(
   original: unknown,
 ): Payload | undefined {
   if (q.route === 'search/suggestions') {
-    if (Array.isArray(original))
-      return original.filter((v) => typeof v === 'string' && v.length <= 100 && !riskyTag(v)).slice(0, 10);
+    if (Array.isArray(original)) return suggestions(original);
     return;
   }
   if (!isObject(original)) return;

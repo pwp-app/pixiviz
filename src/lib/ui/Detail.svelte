@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
+  import { page } from '$app/state';
   import { goto } from '$app/navigation';
   import { Tag } from '@any-design/anyui/svelte';
   import Left from '@lucide/svelte/icons/chevron-left';
@@ -38,12 +39,14 @@
   let list = $derived(pages(item));
   let index = $state(untrack(() => Math.max(0, Math.min(list.length - 1, Math.floor(start) - 1))));
   let image = $derived(list[index]);
+  let blurhash = $derived(image.blurhash ?? (index === 0 ? item.image_urls.blurhash : undefined));
   let width = $derived(item.meta_pages[index]?.width || item.width);
   let height = $derived(item.meta_pages[index]?.height || item.height);
   let ratio = $derived(width / height);
   let favorite = $derived(app.user.ids.has(item.id));
   let first = $state.raw<Result<Gallery>>();
   let modal = $state<'zoom' | 'share' | 'qr' | 'folders'>();
+  let zoomed = $derived(!!page.state.zoom || modal === 'zoom');
   let viewport = $state(1200);
   let compact = $derived(viewport > 900);
   let menu = $state<{ x: number; y: number }>();
@@ -55,8 +58,15 @@
   let moved = false;
   const controller = new AbortController();
 
+  function openZoom() {
+    modal = undefined;
+    void goto(page.url.href, { state: { zoom: true }, shallow: true }).catch(() => {
+      modal = 'zoom';
+    });
+  }
   function close() {
     modal = undefined;
+    if (page.state.zoom) history.back();
   }
   function previous() {
     if (app.previous && history.length > 1) history.back();
@@ -66,7 +76,7 @@
     if (to < 0 || to >= list.length || to === index) return;
     failed = false;
     index = to;
-    if (!modal && scrollY > innerHeight / 2) window.scrollTo(0, 0);
+    if (!zoomed && !modal && scrollY > innerHeight / 2) window.scrollTo(0, 0);
   }
   function current() {
     const url = image.original;
@@ -99,6 +109,7 @@
   }
   function keys(event: KeyboardEvent) {
     if (
+      zoomed ||
       modal ||
       app.panel ||
       event.altKey ||
@@ -163,13 +174,13 @@
 />
 <article class="detail" style:--aspect={ratio}>
   <section class="canvas">
-    <div class="stage" style:aspect-ratio={ratio}>
+    <div class="stage" data-art-stage={item.id} style:aspect-ratio={ratio}>
       <button
         class="work"
         aria-label="放大查看作品"
         oncontextmenu={actions}
         onclick={() => {
-          if (!moved) modal = 'zoom';
+          if (!moved) openZoom();
           moved = false;
         }}
         ontouchstart={(e) => {
@@ -187,6 +198,8 @@
             <Picture
               src={image.large}
               fallback={image.medium}
+              {blurhash}
+              stageAspect={ratio}
               alt={item.title}
               priority
               fit="contain"
@@ -211,7 +224,7 @@
         <a class="icon" aria-label="发现" href="/"><Home size={19} /></a>
         <a class="icon" aria-label="排行榜" href="/rank"><Chart size={20} /></a>
       </div>
-      <button class="expand icon" aria-label="大图模式" onclick={() => (modal = 'zoom')}>
+      <button class="expand icon" aria-label="大图模式" onclick={openZoom}>
         <Expand size={18} />
       </button>
       {#if list.length > 1}
@@ -239,7 +252,7 @@
             aria-current={i === index ? 'page' : undefined}
             onclick={() => turn(i)}
           >
-            <Picture src={page.medium} fallback={page.large} />
+            <Picture src={page.medium} fallback={page.large} blurhash={page.blurhash} />
           </button>
         {/each}
       </nav>
@@ -301,7 +314,7 @@
         target="_blank"
         rel="noreferrer"
       >
-        Pixiv #{item.id}<Link size={14} />
+        原作 #{item.id}<Link size={14} />
       </a>
     </div>
   </section>
@@ -346,8 +359,19 @@
     </button>
   </div>
 {/if}
-{#if modal === 'zoom'}
-  <Viewer {frame} title={item.title} src={image} {index} count={list.length} {close} {turn} save={current} />
+{#if zoomed}
+  <Viewer
+    {frame}
+    title={item.title}
+    src={image}
+    {ratio}
+    {blurhash}
+    {index}
+    count={list.length}
+    {close}
+    {turn}
+    save={current}
+  />
 {:else if modal === 'share' || modal === 'qr'}
   <Share {item} {index} mobile={modal === 'qr'} {close} />
 {:else if modal === 'folders'}
@@ -399,6 +423,25 @@
     box-shadow: var(--overlay-shadow);
     display: flex;
     align-items: center;
+    opacity: 0;
+    transition:
+      opacity 0.22s ease,
+      color 0.16s,
+      background-color 0.16s,
+      box-shadow 0.16s,
+      transform 0.16s;
+  }
+  .stage:hover :is(.float, .expand, .pager),
+  :is(.float, .pager):has(:focus-visible),
+  .expand:focus-visible {
+    opacity: 1;
+  }
+  @media (hover: none) {
+    .float,
+    .expand,
+    .pager {
+      display: none;
+    }
   }
   .float {
     top: calc(18px + env(safe-area-inset-top));

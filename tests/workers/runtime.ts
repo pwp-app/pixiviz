@@ -28,18 +28,27 @@ function manifest(root: string, mainModule: string): Manifest {
   const modules: Manifest['modules'] = {};
   let size = 0;
   let wasm = 0;
+  let renderers = 0;
   for (const file of readdirSync(root, { recursive: true, encoding: 'utf8' })) {
     if (!/\.(m?js|wasm)$/.test(file)) continue;
     const type = file.endsWith('.wasm') ? 'wasm' : 'esm';
     const contents = readFileSync(join(root, file));
     if (type === 'wasm') {
-      assert.deepEqual(contents, readFileSync('core/safety/filter.wasm'));
-      wasm++;
+      if (file.includes('takumi_wasm_bg')) {
+        assert.ok(
+          contents.equals(readFileSync(new URL(import.meta.resolve('@takumi-rs/wasm/takumi_wasm_bg.wasm')))),
+        );
+        renderers++;
+      } else {
+        assert.deepEqual(contents, readFileSync('core/safety/filter.wasm'));
+        wasm++;
+      }
     }
     size += contents.byteLength;
     modules[file.replaceAll('\\', '/')] = { type, contents };
   }
   assert.equal(wasm, 1, 'Missing or duplicated moderation module');
+  assert.equal(renderers, root === join(platform, 'bundle') ? 1 : 0, 'Only the site renders OG images');
   assert.ok(size <= 64 * MiB, 'Uncompressed Worker exceeds the size limit');
   assert.ok(modules[mainModule], 'Missing Worker entry module');
   return { mainModule, modules };
@@ -52,7 +61,13 @@ export function site(): Config {
   assert.equal(env.DB?.type, 'd1');
   assert.equal(env.ASSETS?.type, 'assets');
   assert.equal(env.API_STORAGE?.value, process.env.PIXIVIZ_API_STORAGE || 'd1');
+  assert.equal(env.API_SNAPSHOT_DAILY_LIMIT?.value, process.env.PIXIVIZ_API_SNAPSHOT_DAILY_LIMIT || 'auto');
+  assert.ok(!Object.values(env).some((binding) => (binding as { type: string }).type === 'images'));
   assert.equal(env.ARCHIVE?.type, env.API_STORAGE.value === 'r2' ? 'r2' : undefined);
+  assert.equal(
+    env.ARTWORKS?.type,
+    process.env.PIXIVIZ_ARTWORK_STORAGE === 'r2' && env.API_STORAGE.value !== 'off' ? 'r2' : undefined,
+  );
   if (process.env.PIXIVIZ_MAIL_FROM) {
     assert.equal(env.EMAIL?.type, 'send-email');
     assert.equal(env.EMAIL_FROM?.type, 'text');
@@ -106,6 +121,7 @@ export function standalone(kind: 'api' | 'image', target: string, date: string):
   }
   for (const entry of options.r2_buckets) env[entry.binding] = { type: 'r2', name: entry.bucket_name };
   if (kind === 'image') {
+    assert.equal(options.images, undefined);
     assert.deepEqual(options.d1_databases, []);
     assert.deepEqual(options.r2_buckets, []);
   } else {

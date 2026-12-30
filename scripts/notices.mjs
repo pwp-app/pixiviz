@@ -11,8 +11,20 @@ const entries = new Map([
   ['Sensitive-lexicon (curated terms)', read('moderation/lexicon/konsheng.LICENSE')],
 ]);
 const dependencies = Object.keys(JSON.parse(read('package.json')).dependencies);
-for (const name of [...dependencies, '@sveltejs/kit', 'svelte', 'tldts-core', 'dijkstrajs'].sort()) {
+for (const name of [
+  ...dependencies,
+  '@sveltejs/kit',
+  '@takumi-rs/helpers',
+  'svelte',
+  'tldts-core',
+  'dijkstrajs',
+].sort()) {
   if (name === '@any-design/anyui') continue;
+  // The npm tarball only ships dist. https://github.com/woltapp/blurhash/blob/master/License.md
+  if (name === 'blurhash') {
+    entries.set(name, read('vendor/blurhash/LICENSE'));
+    continue;
+  }
   const path = 'node_modules/' + name + '/';
   const file = readdirSync(path).find((file) => /^licen[sc]e(?:\.(?:md|txt))?$/i.test(file));
   if (!file) throw new Error('Missing license file for ' + name);

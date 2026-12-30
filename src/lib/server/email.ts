@@ -10,6 +10,7 @@ import { Buffer } from 'node:buffer';
 import { Failure } from '#core/http.ts';
 import { normalizeEmail, type Role, type EraseTarget } from '#lib/identity.ts';
 import type { Database } from '#core/pixiv/token.ts';
+import { codeLifetime, verificationMail } from './verification-mail';
 
 export type Sender = {
   send(message: {
@@ -117,42 +118,20 @@ export async function sendCode(db: Database, env: LoginEnv, email: string, ip: s
         'ON CONFLICT(address) DO UPDATE SET nonce=excluded.nonce,proof=excluded.proof,attempts=0,' +
         'created=excluded.created,expires=excluded.expires WHERE login_challenges.created<=?',
     )
-    .bind(address, challenge, proof, time, time + 600, time - 60)
+    .bind(address, challenge, proof, time, time + codeLifetime, time - 60)
     .run();
   if (!result.meta.changes) throw new Failure(429, 'rate_limited', 60);
   try {
-    const purpose = scope?.target === 'account' ? '注销账号' : scope ? '清空账号记录' : '登录';
-    const warning = scope
-      ? '确认后将永久删除' + (scope.target === 'account' ? '账号、收藏和浏览历史' : '收藏和浏览历史') + '。'
-      : '';
     await env.EMAIL.send({
       from: { name: 'Pixiviz', email: from },
       to: email,
-      subject: 'Pixiviz ' + purpose + '验证码',
-      text:
-        warning +
-        '你的 Pixiviz ' +
-        purpose +
-        '验证码为 ' +
-        code +
-        '。10 分钟内有效，仅能使用一次。请勿向任何人透露验证码。若非本人操作，请忽略此邮件。',
-      html:
-        '<div lang="zh-CN" style="max-width:460px;margin:32px auto;color:#24242b;font:16px/1.7 sans-serif">' +
-        '<strong style="font-size:23px">Pixiviz</strong><h1 style="font-size:20px">' +
-        purpose +
-        '</h1><p>' +
-        warning +
-        '</p>' +
-        '<p style="letter-spacing:8px;font:bold 32px monospace;color:#bd3156">' +
-        code +
-        '</p>' +
-        '<p>10 分钟内有效，仅能使用一次。请勿向任何人透露验证码。</p><p>若非本人操作，请忽略此邮件。</p></div>',
+      ...verificationMail(code, scope?.target),
     });
   } catch {
     await db.prepare('DELETE FROM login_challenges WHERE nonce=?').bind(challenge).run();
     throw missing();
   }
-  return { challenge, expiresIn: 600, resendIn: 60 };
+  return { challenge, expiresIn: codeLifetime, resendIn: 60 };
 }
 
 // A successful guess is not enough. Only the request which atomically consumes

@@ -13,6 +13,7 @@
   import Gallery from './Gallery.svelte';
   import Empty from './Empty.svelte';
   import Modal from './Modal.svelte';
+  import Seo from './Seo.svelte';
 
   let { history = false }: { history?: boolean } = $props();
   const app = context();
@@ -45,9 +46,13 @@
   }
 </script>
 
-<svelte:head>
-  <title>{history ? '浏览历史' : '收藏夹'} | Pixiviz</title><meta name="robots" content="noindex" />
-</svelte:head>
+<Seo
+  card={history ? 'history' : 'collection'}
+  path={history ? '/history' : '/collection'}
+  description={history
+    ? '回看最近浏览的作品，按标题、画师或作品 ID 查找浏览记录。'
+    : '在 Pixiviz 管理收藏夹，整理喜欢的插画，登录后在不同设备间同步收藏。'}
+/>
 <div class="wrap">
   <div class="heading">
     <div class="headline">
@@ -128,7 +133,7 @@
         {/if}
       </div>
     </search>
-    {#if list.length}<Gallery items={list} {history} folder={selected || undefined} priority />
+    {#if list.length}<Gallery items={list} {history} personal folder={selected || undefined} priority />
     {:else if query}<Empty icon={NoResults} title="没有匹配的作品" message="尝试更短的关键词。">
         <button
           class="btn"

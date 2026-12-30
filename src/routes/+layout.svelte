@@ -3,17 +3,20 @@
   import '../app.css';
   import { onMount, untrack } from 'svelte';
   import { page } from '$app/state';
-  import { afterNavigate } from '$app/navigation';
+  import { afterNavigate, onNavigate } from '$app/navigation';
   import BackToTop from '#lib/ui/BackToTop.svelte';
-  import { publicPath } from '#lib/links.ts';
+  import { startPageTransition } from '#lib/client/transitions.ts';
+  import { publicPath, robotsDirective } from '#lib/links.ts';
   import { alternateSite } from '#jindan';
   import { init } from '#lib/client/site.svelte.ts';
   import Header from '#lib/ui/Header.svelte';
+  import Seo from '#lib/ui/Seo.svelte';
   import Empty from '#lib/ui/Empty.svelte';
   import type { LayoutProps } from './$types';
 
   let { data, children }: LayoutProps = $props();
   const app = init(untrack(() => data.boot));
+  const robots = $derived(robotsDirective(page.route.id));
   let focused = $derived(page.url.pathname.startsWith('/pic/'));
   let alternate = $derived.by(() => {
     const current = new URL(page.url.href);
@@ -23,9 +26,20 @@
     return alternateSite(app.config, current);
   });
   let dismissed = $state(false);
-  afterNavigate(({ from }) => {
-    app.panel = null;
-    if (from) app.previous = true;
+  let preconnectImages = $derived(
+    (app.config.services.images || []).find(
+      (origin) => origin.startsWith('https://') && origin !== page.url.origin,
+    ),
+  );
+  let preconnectApi = $derived(
+    (app.config.services.api || []).find(
+      (origin) => origin.startsWith('https://') && origin !== page.url.origin && origin !== preconnectImages,
+    ),
+  );
+  onNavigate((navigation) => startPageTransition(navigation, !!app.settings.maintenance));
+  afterNavigate(({ from, shallow }) => {
+    if (!shallow) app.panel = null;
+    if (from && !shallow) app.previous = true;
   });
   onMount(() => {
     const cleanup = app.mount();
@@ -34,6 +48,15 @@
   });
 </script>
 
+<svelte:head>
+  {#if robots}<meta name="robots" content={robots} />{/if}
+  {#if preconnectImages}
+    <link rel="preconnect" href={preconnectImages} crossorigin="anonymous" />
+  {/if}
+  {#if preconnectApi}
+    <link rel="preconnect" href={preconnectApi} crossorigin="anonymous" />
+  {/if}
+</svelte:head>
 {#if !focused || app.settings.maintenance}<Header />{/if}
 {#if app.update || !app.online || (alternate && !dismissed)}
   <aside class="banner" aria-label="站点状态">
@@ -51,21 +74,22 @@
   </aside>
 {/if}
 <main id="content" tabindex="-1">
-  {#if app.settings.maintenance && !['/history', '/collection', '/offline', '/admin'].includes(page.url.pathname)}
+  {#if app.settings.maintenance && !['/history', '/collection', '/offline', '/admin', '/about', '/privacy', '/tos'].includes(page.url.pathname)}
+    <Seo card="maintenance" description="Pixiviz 正在维护，部分功能暂时不可用，请稍后再试。" />
+    <h1 class="sr-only">站点维护中</h1>
     <Empty title="站点维护中" message={app.settings.maintenance} />
   {:else}
     {@render children()}
   {/if}
 </main>
 {#if !focused}
-  <footer class="wrap">
-    <span>作品版权归原作者所有</span>
-    <div class="actions">
-      {#if app.settings.guide}<a href={app.settings.guide} target="_blank" rel="noreferrer">使用指南</a>{/if}
-      {#if app.settings.sponsor}<a href="/sponsor">发电名录</a>{/if}
-      <button onclick={() => (app.panel = 'privacy')}>隐私说明</button>
-      <button onclick={() => (app.panel = 'install')}>安装应用</button>
-    </div>
+  <footer class="wrap actions">
+    <a href="/about">关于 Pixiviz</a>
+    {#if app.settings.guide}<a href={app.settings.guide} target="_blank" rel="noreferrer">使用指南</a>{/if}
+    {#if app.settings.sponsor}<a href="/sponsor">发电名录</a>{/if}
+    <a href="/privacy">隐私说明</a>
+    <a href="/tos">服务条款</a>
+    <button onclick={() => (app.panel = 'install')}>安装应用</button>
   </footer>
 {/if}
 <BackToTop hasTabBar={!focused} />
@@ -94,18 +118,17 @@
   }
   footer {
     border-top: 1px solid var(--line);
-    display: flex;
-    padding-block: 26px 36px;
+    padding-block: 22px 32px;
     padding-right: max(0px, 84px - var(--gutter));
-    justify-content: space-between;
-    gap: 15px;
-    flex-wrap: wrap;
+    gap: 4px 22px;
     color: var(--muted);
     margin-top: 38px;
     font-size: 13px;
   }
-  footer .actions {
-    gap: 22px;
+  footer :is(a, button) {
+    display: inline-flex;
+    align-items: center;
+    min-height: 32px;
   }
   footer a:hover,
   footer button:hover {

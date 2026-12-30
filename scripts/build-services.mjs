@@ -12,6 +12,7 @@ for (const service of selected ? [selected] : services) {
     target: 'node24',
     format: 'esm',
     bundle: true,
+    external: service === 'image-proxy' ? ['sharp'] : [],
     metafile: true,
     outfile: 'dist/' + service + '.mjs',
     loader: { '.sql': 'text', '.wasm': 'binary' },

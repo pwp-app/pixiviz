@@ -3,6 +3,8 @@
   import { snapshot } from '$app/navigation';
   import type { PageProps } from './$types';
   import { dateString } from '#lib/links.ts';
+  import { discovery, siteDescription } from '#lib/seo.ts';
+  import Seo from '#lib/ui/Seo.svelte';
   import Feature from '#lib/ui/Feature.svelte';
   import Feed from '#lib/ui/Feed.svelte';
 
@@ -14,23 +16,28 @@
     restore: (value) => feed?.restore(value),
   });
   const periods = { day: '日榜', week: '周榜', month: '月榜' };
+  const period = $derived(discovery[data.mode]);
+  const cover = $derived(data.slides.at(0) ?? data.first.value?.illusts.at(0));
+  const artist = $derived(cover && ('artist' in cover ? cover.artist : cover.user.name));
 </script>
 
-<svelte:head>
-  <title>发现插画 | Pixiviz</title>
-  <meta name="description" content="浏览 Pixiv 插画榜单，发现喜欢的作品与画师，收藏和同步你的画廊。" />
-  <meta property="og:title" content="发现插画 | Pixiviz" />
-  {#if data.slides[0]}<meta
-      property="og:image"
-      content={data.slides[0].src.replace('https://i.pximg.net/', '/image/')}
-    />{/if}
-</svelte:head>
+<Seo
+  card={'home/' + data.mode + (cover ? '/' + cover.id : '')}
+  imageAlt={cover && period + ' · ' + artist + '《' + cover.title + '》'}
+  title={'发现插画 · ' + period}
+  description={data.mode === 'day'
+    ? siteDescription
+    : '浏览' + period + '插画，从精选作品认识画师，收藏喜欢的作品。'}
+  ranking={data.first.value}
+  path={data.mode === 'day' ? '/' : '/?mode=' + data.mode}
+/>
 <div class="wrap">
   {#if !data.slides.length}<h1 class="sr-only">发现插画</h1>{/if}
   <Feature items={data.slides} />
   <div class="heading">
     <div class="headline">
-      <h2>{data.mode === 'day' ? '今日热门' : data.mode === 'week' ? '本周热门' : '本月热门'}</h2>
+      <h2>{period}</h2>
+      {#if data.first.value?.local_only}<small>本地备选</small>{/if}
       {#if data.first.value?.date}<small>{dateString(data.first.value.date, false)}</small>{/if}
     </div>
     <div class="filters">

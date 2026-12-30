@@ -2,6 +2,55 @@ import { pwa } from './offline';
 import { test, expect } from '@playwright/test';
 import { publicDirectory } from '../../src/lib/directory';
 
+test('only artwork, artist and both search pages opt out of indexing', async ({ request, page }) => {
+  const rules = await request.get('/robots.txt');
+  expect(rules.status()).toBe(200);
+  expect(rules.headers()['content-type']).toContain('text/plain');
+  expect((await rules.text()).trim().split(/\r?\n/)).toEqual([
+    'User-agent: *',
+    'Allow: /',
+    '',
+    'Sitemap: ' + new URL('/sitemap.xml', rules.url()).href,
+  ]);
+
+  for (const path of [
+    '/',
+    '/?mode=day',
+    '/rank',
+    '/privacy',
+    '/tos',
+    '/collection',
+    '/history',
+    '/offline',
+  ]) {
+    const response = await request.get(path);
+    expect(response.status(), path).toBe(200);
+    expect(response.headers()['x-robots-tag'], path).toBeUndefined();
+    expect(await response.text(), path).not.toContain('name="robots"');
+  }
+  for (const path of ['/pic/41000?page=1', '/artist/51000', '/search/lake', '/usearch/lake']) {
+    const response = await request.get(path);
+    expect(response.status(), path).toBe(200);
+    expect(response.headers()['x-robots-tag'], path).toBe('noindex');
+    const html = await response.text();
+    expect(html.match(/<meta name="robots" content="noindex"/g), path).toHaveLength(1);
+    if (path.includes('search')) expect(response.headers()['cache-control']).toBe('private, no-store');
+    if (path === '/search/lake') expect(html).toContain('湖上 41000');
+  }
+
+  await page.route('**/image/**', (route) => route.fulfill({ path: 'static/favicon.png' }));
+  await page.goto('/search/lake');
+  const meta = page.locator('head meta[name="robots"]');
+  await expect(meta).toHaveAttribute('content', 'noindex');
+  await expect(page.locator('article')).toHaveCount(1);
+  await page.getByRole('contentinfo').getByRole('link', { name: '服务条款' }).click();
+  await expect(page).toHaveURL('/tos');
+  await expect(meta).toHaveCount(0);
+  await page.goBack();
+  await expect(meta).toHaveAttribute('content', 'noindex');
+  await expect(page.locator('article')).toHaveCount(1);
+});
+
 test('D1 publishes a projected directory and protects private routes', async ({ request }) => {
   const manifest = await request.get('/manifest.webmanifest');
   expect(manifest.status()).toBe(200);
@@ -46,6 +95,49 @@ test('D1 publishes a projected directory and protects private routes', async ({ 
     maxRedirects: 0,
   });
   expect(link.headers().location).toBe('/pic/12345');
+});
+
+test('footer and settings link to local privacy and terms pages', async ({ page }) => {
+  await page.goto('/history');
+  const footer = page.getByRole('contentinfo');
+  const main = page.getByRole('main');
+  const heading = main.getByRole('heading', { level: 1 });
+  await expect(footer).not.toContainText(/版权|著作权|©/);
+  await expect(footer.getByRole('link', { name: '服务条款' })).toHaveAttribute('href', '/tos');
+  await footer.getByRole('link', { name: '隐私说明' }).click();
+  await expect(page).toHaveURL('/privacy');
+  await expect(heading).toContainText('隐私说明');
+  await expect(main.getByRole('link', { name: '服务条款' })).toHaveAttribute('href', '/tos');
+
+  await page.getByRole('button', { name: '设置', exact: true }).click();
+  const settings = page.getByRole('dialog', { name: '设置' });
+  await expect(settings.getByRole('link', { name: '隐私说明' })).toHaveAttribute('href', '/privacy');
+  await settings.getByRole('link', { name: '服务条款' }).click();
+  await expect(settings).toHaveCount(0);
+  await expect(page).toHaveURL('/tos');
+  await expect(heading).toContainText('服务条款');
+  await expect(main.getByRole('heading', { name: '作品版权与授权' })).toBeVisible();
+  await expect(main).toContainText('版权归原作者或其他权利人所有');
+  const source = main.getByRole('link', { name: /来源平台使用条款/ });
+  await expect(source).toHaveAttribute('href', 'https://policies.pixiv.net/');
+  await expect(source).toHaveAttribute('target', '_blank');
+  await expect(source).toHaveAttribute('rel', /\bnoreferrer\b/);
+  await main.getByRole('link', { name: '隐私说明' }).click();
+  await expect(page).toHaveURL('/privacy');
+  await main.getByRole('button', { name: '打开数据管理' }).click();
+  await expect(page.getByRole('dialog', { name: '数据管理' })).toBeVisible();
+});
+
+pwa('privacy and terms remain readable offline', async ({ page, disconnect }) => {
+  await page.goto('/history');
+  await page.waitForFunction(() => !!navigator.serviceWorker.controller);
+  await disconnect();
+  await page.goto('/privacy');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('隐私说明');
+  await page.getByRole('main').getByRole('link', { name: '服务条款' }).click();
+  await expect(page).toHaveURL('/tos');
+  await page.reload();
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('服务条款');
 });
 
 test('a newer trusted directory shows migration without redirecting or forwarding parameters', async ({

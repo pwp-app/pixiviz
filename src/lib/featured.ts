@@ -39,12 +39,17 @@ export function covers(recommended: Artwork[], ranked: Artwork[] = []) {
 }
 
 export function featured(recommended: Artwork[], ranked: Artwork[]) {
-  return covers(recommended, ranked).map((item) => ({
-    id: item.id,
-    title: item.title,
-    artist: item.user.name,
-    userId: item.user.id,
-    src: item.image_urls.large,
-    thumbnail: item.image_urls.medium,
-  }));
+  return covers(recommended, ranked).map((item) => {
+    const original = item.meta_single_page.original_image_url || item.meta_pages[0]?.image_urls.original;
+    return {
+      id: item.id,
+      title: item.title,
+      artist: item.user.name,
+      userId: item.user.id,
+      src: item.image_urls.large,
+      thumbnail: item.image_urls.medium,
+      blurhash: item.image_urls.blurhash,
+      ...(original && item.width > 1200 && item.width * item.height <= 20_000_000 ? { original } : {}),
+    };
+  });
 }

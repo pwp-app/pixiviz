@@ -1,13 +1,15 @@
 <script lang="ts">
   import { page } from '$app/state';
+  import Seo from '#lib/ui/Seo.svelte';
   import { publicPath } from '#lib/links.ts';
   import CloudOff from '@lucide/svelte/icons/cloud-off';
 </script>
 
-<svelte:head>
-  <title>离线浏览 | Pixiviz</title>
-  <meta name="robots" content="noindex" />
-</svelte:head>
+<Seo
+  card="offline"
+  path="/offline"
+  description="离线时查看这台设备上的收藏和浏览历史，恢复联网后可回到刚才的页面。"
+/>
 <section class="wrap">
   <CloudOff size={42} strokeWidth={1.5} />
   <h1>暂时无法连接</h1>

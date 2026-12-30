@@ -29,6 +29,7 @@ jobs:
         env:
           PIXIVIZ_MAIL_FROM: login@example.org
           PIXIVIZ_API_STORAGE: r2
+          PIXIVIZ_ARTWORK_STORAGE: r2
       - run: npm run test:cloudflare
       - name: Check the integrated Wrangler configuration
         run: |

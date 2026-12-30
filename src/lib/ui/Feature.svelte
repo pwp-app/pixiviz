@@ -2,16 +2,53 @@
   import ChevronLeft from '@lucide/svelte/icons/chevron-left';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import ArrowUpRight from '@lucide/svelte/icons/arrow-up-right';
+  import { untrack } from 'svelte';
+  import { proxyPaths } from '#core/images.ts';
+  import { context } from '#lib/client/site.svelte.ts';
   import Picture from './Picture.svelte';
   import type { featured } from '#lib/featured.ts';
   let { items }: { items: ReturnType<typeof featured> } = $props();
+  const app = context();
   let unavailable = $state<number[]>([]);
-  let slides = $derived(items.filter((item) => !unavailable.includes(item.id)));
+  let slides = $derived(items.filter((item) => !unavailable.includes(item.id) && !app.isBlocked(item.id)));
   let index = $state(0);
-  let slide = $derived(slides[index] ?? slides[0]);
+  let activeIndex = $derived(slides.length ? index % slides.length : 0);
+  let slide = $derived(slides[activeIndex]);
+  let loadedSlide = $state(0);
+  let hdEnabled = $state(false);
+  let hdFailed = $state.raw<string[]>([]);
   let start = 0;
+
+  $effect(() => {
+    const connection = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
+    hdEnabled = !connection?.saveData && window.innerWidth * (window.devicePixelRatio || 1) > 1200;
+  });
+
+  // Wait for the 1200px LCP cover to finish painting before fetching the
+  // multi-megabyte original so it never competes for initial bandwidth.
+  let hdPath = $derived.by(() => {
+    if (!hdEnabled || !slide?.original || loadedSlide !== slide.id) return '';
+    const origins = untrack(() => app.files);
+    return proxyPaths(slide.original, origins).find((candidate) => !hdFailed.includes(candidate)) ?? '';
+  });
+
+  $effect(() => {
+    void slide?.id;
+    hdFailed = [];
+  });
+
+  function observeHd(img: HTMLImageElement, path: string) {
+    const onError = () => {
+      if (!hdFailed.includes(path)) hdFailed = [...hdFailed, path];
+    };
+    img.addEventListener('error', onError);
+    if (img.complete && !img.naturalWidth) onError();
+    return () => img.removeEventListener('error', onError);
+  }
+
   function step(direction: number) {
-    index = (index + direction + slides.length) % slides.length;
+    if (!slides.length) return;
+    index = (activeIndex + direction + slides.length) % slides.length;
   }
 </script>
 
@@ -30,7 +67,9 @@
         <Picture
           src={slide.src}
           fallback={slide.thumbnail}
+          blurhash={slide.blurhash}
           position="center 48%"
+          onload={() => (loadedSlide = slide.id)}
           onfail={() => {
             unavailable.push(slide.id);
             index = 0;
@@ -38,6 +77,21 @@
           priority
           alt={slide.title}
         />
+        {#if hdPath}
+          {#key hdPath}
+            {const currentHd = $derived(hdPath)}
+            <img
+              class="hd fade"
+              src={currentHd}
+              alt=""
+              aria-hidden="true"
+              decoding="async"
+              fetchpriority="low"
+              referrerpolicy="no-referrer"
+              {@attach (img) => observeHd(img, currentHd)}
+            />
+          {/key}
+        {/if}
       </a>
       <div class="info" aria-live="polite">
         <div class="label">精选作品</div>
@@ -53,7 +107,7 @@
           {#each slides as image, i (image.id)}
             <button
               aria-label={'第 ' + (i + 1) + ' 幅'}
-              aria-current={i === index ? 'true' : undefined}
+              aria-current={i === activeIndex ? 'true' : undefined}
               onclick={() => (index = i)}
             ></button>
           {/each}
@@ -87,6 +141,14 @@
   .art {
     z-index: -1;
     animation: reveal 0.38s ease-out;
+  }
+  .hd {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: center 48%;
   }
   .art::after {
     content: '';

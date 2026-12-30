@@ -5,8 +5,11 @@
   "compatibility_date": "2026-12-17",
   "vars": {
     "PIXIV_MODE": "auto",
-    "API_STORAGE": "d1"
+    "API_STORAGE": "d1",
+    "API_SNAPSHOT_DAILY_LIMIT": "auto"
   },
+  // Optional private artwork store, independent of API snapshots.
+  // "r2_buckets": [{ "binding": "ARTWORKS", "bucket_name": "pixiviz-artworks" }],
   "d1_databases": [
     {
       "binding": "DB",

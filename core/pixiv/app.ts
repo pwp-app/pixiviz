@@ -1,7 +1,15 @@
-import { type Payload, positive, plain, record } from '../contracts';
-import { riskyTag } from '../safety/metadata';
+import { type Payload, positive } from '../contracts';
 import { Failure, failure } from '../http';
-import { animation, artwork, denied, gallery, invalidUpstream, previews, profile } from './normalize';
+import {
+  animation,
+  artwork,
+  denied,
+  gallery,
+  invalidUpstream,
+  previews,
+  profile,
+  suggestions,
+} from './normalize';
 import type { Query } from './query';
 import { accessToken, appHeaders, withPixivAccount, type Credentials } from './token';
 import { getJson, type Result } from './upstream';
@@ -48,13 +56,8 @@ export function appUrl(q: Query) {
 
 function normalize(q: Query, result: Record<string, unknown>, rejected?: number[]): Payload {
   switch (q.route) {
-    case 'search/suggestions': {
-      if (!Array.isArray(result.tags)) return invalidUpstream();
-      const names = result.tags
-        .filter((row) => !riskyTag(row))
-        .map((row) => plain(record(row).name, 100));
-      return [...new Set(names.filter(Boolean))].slice(0, 10);
-    }
+    case 'search/suggestions':
+      return suggestions(result.tags, 'name');
     case 'illust/detail': {
       if (!result.illust) return invalidUpstream();
       const illust = artwork(result.illust);

@@ -134,5 +134,8 @@ export function nodes(site: Site, key: Service, preferred = '', checks = healthC
   const paths = site.expiresAt > Date.now() ? site.services[key] || [] : [];
   if (preferred === 'local') return ['', ...paths];
   if (paths.includes(preferred)) return [preferred, ...paths.filter((path) => path !== preferred)];
-  return paths.length > 1 && checks ? checks.rank(key, paths) : paths;
+  const ranked = paths.length > 1 && checks ? checks.rank(key, paths) : paths;
+  if (key === 'api' && site.viaSite && paths.includes(site.viaSite))
+    return ['', ...ranked.filter((origin) => origin !== site.viaSite)];
+  return ranked;
 }

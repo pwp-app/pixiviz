@@ -17,7 +17,7 @@ export type Settings = {
   announcements: Notice[];
   migrateFrom: string[];
 };
-export type Site = Directory<Settings>;
+export type Site = Directory<Settings> & { viaSite?: string };
 export type Boot = { directory: Site; endpoints: string[]; mail: boolean };
 
 export function decodeSettings(input: unknown): Settings {

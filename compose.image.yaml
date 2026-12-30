@@ -7,6 +7,9 @@ services:
     restart: unless-stopped
     environment:
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-*}
+      IMAGE_CACHE_MAX_BYTES: ${IMAGE_CACHE_MAX_BYTES:-33554432}
+      IMAGE_TRANSFORM: ${IMAGE_TRANSFORM:-auto}
+      IMAGE_CDN_VARY: '${IMAGE_CDN_VARY:-0}'
       WITHDRAWAL_ORIGIN: ${WITHDRAWAL_ORIGIN:-}
   https:
     image: caddy:2-alpine

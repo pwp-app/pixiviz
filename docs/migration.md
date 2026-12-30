@@ -25,7 +25,7 @@ npx cf d1 query "$PIXIVIZ_DB_ID" --sql "$(cat .local/site.sql)"
 | `services.api`                                                               | 按次序尝试的 API 源，路径统一从 `/v1` 开始                                                        |
 | `services.images`、`services.downloads`                                      | 预览与原图服务源，路径统一从 `/image` 开始                                                        |
 | `settings.search`、`settings.registration`                                   | 搜索和首次注册开关。关闭注册后已有邮箱仍能登录                                                    |
-| `settings.maintenance`、`settings.syncMaintenance`                           | 填写维护提示。站点维护时仍能打开收藏和历史，单独的同步维护会暂停云端读写                          |
+| `settings.maintenance`、`settings.syncMaintenance`                           | 填写维护提示。站点维护时仍可查看收藏、历史、隐私说明和服务条款，单独的同步维护会暂停云端读写      |
 | `settings.announcements`                                                     | 最多 10 条，含 `id`、`title`、`content`、`footer` 和 `expires`。显示纯文本，过期时间为 0 时常驻   |
 | `settings.guide`、`settings.donation`、`settings.github`、`settings.sponsor` | 导航与赞助展示                                                                                    |
 | `settings.antiShare`                                                         | 需要时把特定内置浏览器引导到原有提示页                                                            |
@@ -38,8 +38,8 @@ npx cf d1 query "$PIXIVIZ_DB_ID" --sql "$(cat .local/site.sql)"
 - `PIXIVIZ_JINDAN_MIRRORS` 在构建时配置最多 7 个受信任的 HTTPS 来源，逗号分隔。浏览器同时查询同源和镜像的 `/jdc`，短暂等待更高版本。请求超时则沿用未过期的目录。镜像返回的数据不能修改信任根或安装 JS。
 - 同级项目 [JinDan](https://github.com/backrunner/jindan) 中的 `packages/worker` 可作为可选的只读镜像。`npm run --silent directory -- .local/site.json 1 --mirror > .local/directory.json` 输出完全相同的公开信封。镜像要将它放在专用于公开配置的 R2 桶 `directory.json`，应用名设为 `pixiviz`。也可直接由另一套站点提供 `/jdc`。静态信封 24 小时后失效，需要在到期前重新生成和发布。站点可持续签发新的有效期。
 - 老版本使用的 `/manifest.json` 和新入口 `/manifest.webmanifest` 返回同一份清单。新 Service Worker 激活时，仅清理旧缓存 `api-return`、`artist-avatar`、`pic-master`、`ugoira-zip` 中匹配旧服务域名的记录，保留其他域名的缓存和用户数据库。
-- 断网、站点返回 5xx 或导航超时会触发离线回退。收藏和历史最多等待 4 秒，其他页面最多 16 秒。离线重试和迁移链接只保留白名单路径，如 `/pic/123` 和 `/artist/123`。搜索词、原始查询参数及片段不会转发给新站。
-- 应用外壳预缓存带版本的静态资源、离线提示、收藏和历史页面。图片仅缓存本站符合条件的小预览，最多 120 张、每张至多 512 KiB。在线复用 5 分钟，断网最多复用 24 小时。原图、账号、动态目录、作品 HTML 和 API JSON 都不进入这份缓存。保留原来的 `/service-worker.js` 地址。新版本下载后提示用户刷新，下载任务运行时暂不允许更新。新版激活并接管后只刷新确认更新的标签页，其他页面保留未完成的表单。
+- 断网、站点返回 5xx 或导航超时会触发离线回退。预缓存的页面最多等待 4 秒，其他页面最多 16 秒。离线重试和迁移链接只保留白名单路径，如 `/pic/123` 和 `/artist/123`。搜索词、原始查询参数及片段不会转发给新站。
+- 应用外壳预缓存带版本的静态资源、离线提示、收藏、历史、隐私说明（`/privacy`）和服务条款（`/tos`）页面。图片只缓存本站或跨域可读节点的完整预览，最多 256 张、每张至多 512 KiB。一个站点内按作品 ID、页码、尺寸和裁剪方式保存一份，代理域名、文件扩展名、裁剪路径中的格式标记和 Accept 均不拆分缓存。相同规格的并发请求共用首次成功写入的副本，记录实际 MIME 类型。上传时间变化后重新获取，新版本替换旧版本。升级时合并同一审核策略下仍有效的旧预览，保留原有缓存时间。不同站点的浏览器存储仍相互隔离。在线复用 7 天，网络中断或 5xx 时最多复用 30 天，收到明确拒绝时删除命中项。原图、账号、动态目录、作品 HTML 和 API JSON 都不进入这份缓存。保留原来的 `/service-worker.js` 地址。新版本下载后提示用户刷新，下载任务运行时暂不允许更新。新版激活并接管后只刷新确认更新的标签页，其他页面保留未完成的表单。
 - 迁移时先让新旧站点共用同一份账号库和解密主密钥。新站上线并验证后，把新域名设为目录首项，在 `settings.migrateFrom` 填旧域名。旧站输出 `/.well-known/web-app-origin-association` 和 `migrate_to`，新站清单输出 `migrate_from`。只为同一可注册站点的不同来源生成声明。浏览器支持情况和限制见 [Chrome 迁移指南](https://developer.chrome.com/docs/modern-web-guidance/guides/pwa/migrate-web-app-origin)。
 - 浏览器不会自动迁移 Cookie、IndexedDB 和权限。新域名需要重新登录或导入 JSON。保留旧域名可访问一段时间，让未安装应用的访客也能看到迁移提示。原站完全不可达时，只有已缓存应用外壳且能访问镜像的客户端才可能从旧入口恢复。首次访问还需 DNS 或备用入口。
 

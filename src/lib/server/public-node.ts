@@ -1,3 +1,4 @@
+import { isDownloadPath } from '#core/images.ts';
 import { Failure, ProviderDenied } from '#core/http.ts';
 import { identifyNodeRequest } from '#core/node-headers.ts';
 import type { ApiEnv } from '#core/pixiv/api.ts';
@@ -63,9 +64,7 @@ export function publicSource(
   if (!url || url.protocol !== 'https:' || url.origin !== pin || pin === request.origin) return;
   if (!site.services.api?.includes(pin)) return;
   if (request.pathname.startsWith('/image/')) {
-    const service = /^\/image\/(?:img-original|img-zip-ugoira)\//.test(request.pathname)
-      ? 'downloads'
-      : 'images';
+    const service = isDownloadPath(request.pathname) ? 'downloads' : 'images';
     if (!site.services[service]?.includes(pin)) return;
   }
   return {

@@ -1,6 +1,6 @@
 import { risky } from '#core/safety/metadata.ts';
 import { array, isObject, plain, positive, record, type Artwork } from '#core/contracts.ts';
-import { illustrationUrl, portraitUrl } from '#core/images.ts';
+import { illustrationUrl, portraitUrl, validBlurHash } from '#core/images.ts';
 
 export type Tile = Pick<
   Artwork,
@@ -61,7 +61,11 @@ export function snapshot(value: unknown, at = Date.now()): Saved {
       account: '',
       profile_image_urls: { medium: portraitUrl(record(user.profile_image_urls).medium) },
     },
-    image_urls: { medium, large: illustrationUrl(urls.large, id) || medium },
+    image_urls: {
+      medium,
+      large: illustrationUrl(urls.large, id) || medium,
+      ...(validBlurHash(urls.blurhash) ? { blurhash: urls.blurhash } : {}),
+    },
   };
 }
 

@@ -1,17 +1,23 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { test } from 'node:test';
+import sharp from 'sharp';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Miniflare, Response as EdgeResponse } from 'miniflare';
+import { activePolicy, cacheKey } from '../../core/pixiv/api';
+import { parseQuery } from '../../core/pixiv/query';
 import { policyHash } from '../../core/safety/version';
 import { art, master } from '../fixtures';
 import { migrate, site, standalone } from './runtime';
 
 const integrated = site();
+const icon = readFileSync('static/icons/android-chrome-192x192.png');
+const jpeg = await sharp(icon).jpeg({ quality: 97, progressive: true }).toBuffer();
 const safe = 77001;
+const jpegPath = '/c/480x960' + master(safe);
 const hidden = 77002;
 const rank = '/v1/illust/rank?mode=day';
 const origin = 'https://pixiviz.test';
@@ -31,20 +37,21 @@ async function verifyMail(runtime: Miniflare, enabled: boolean) {
 
 // cache.put runs under waitUntil, which can finish after dispatchFetch resolves.
 // Observe the edge cache directly so that retrying cannot fill a missing entry.
-async function checkPreviewCache(runtime: Miniflare, path: string) {
+async function cachedResponse(runtime: Miniflare, key: string) {
   const cache = (await runtime.getCaches()).default;
-  const key = origin + path + '?policy=' + policyHash;
   for (let attempt = 0; attempt < 60; attempt++) {
     const hit = await cache.match(key);
     if (hit) {
       assert.equal(hit.headers.get('set-cookie'), null);
-      assert.equal(await hit.text(), 'jpg');
-      return;
+      assert.equal(hit.headers.get('access-control-allow-origin'), null);
+      return hit;
     }
     await delay(50);
   }
   assert.fail('Worker did not populate caches.default');
 }
+
+const sponsor = 'https://sponsor.example.org';
 
 for (const target of ['site', 'api', 'image'] as const) {
   test(target + ' production bundle in local workerd', { timeout: 60000 }, async (t) => {
@@ -59,6 +66,7 @@ for (const target of ['site', 'api', 'image'] as const) {
       else if (value.type === 'd1' || value.type === 'r2')
         env[key] = { type: value.type, name: 'local-' + key };
     }
+    if (target === 'site') env.SPONSOR_API = { type: 'text', value: sponsor };
     if (env.EMAIL) {
       env.AUTH_SECRET = { type: 'text', value: randomBytes(32).toString('base64') };
       env.EMAIL_FROM = { type: 'text', value: 'login@example.org' };
@@ -86,6 +94,18 @@ for (const target of ['site', 'api', 'image'] as const) {
                 const url = new URL(request.url);
                 const path = url.pathname;
                 outbound.push(path);
+                if (url.origin === sponsor && path === '/current') {
+                  return EdgeResponse.json({
+                    success: true,
+                    data: {
+                      sponsors: {
+                        current: [
+                          { name: 'hidden@example.org', current_plan_price: 12, private: 'never-cache' },
+                        ],
+                      },
+                    },
+                  });
+                }
                 if (url.hostname === 'edge.example.org' && path === '/v1/illust/rank') {
                   // Gateways can return HTML with no CORS headers.
                   return new EdgeResponse('private rejection', { status: 403 });
@@ -101,9 +121,26 @@ for (const target of ['site', 'api', 'image'] as const) {
                     EdgeResponse.json({ body: { illusts: [art(78001, { height: 540 })] } }),
                   );
                 }
+                if (url.hostname === 'www.pixiv.net' && path.startsWith('/ajax/user/' + art(safe).user.id)) {
+                  if (path.endsWith('/profile/all'))
+                    return EdgeResponse.json({ body: { illusts: { [safe]: null } } });
+                  if (path.endsWith('/profile/illusts'))
+                    return EdgeResponse.json({ body: { works: { [safe]: art(safe) } } });
+                  return EdgeResponse.json({ body: art(safe).user });
+                }
                 if (url.hostname === 'www.pixiv.net' && path.startsWith('/ajax/illust/')) {
                   const id = Number(path.split('/').pop());
                   return EdgeResponse.json({ body: { ...art(id), x_restrict: id === safe ? 0 : 1 } });
+                }
+                if (url.hostname === 'i.pximg.net' && path === master(safe).replace('.jpg', '.png')) {
+                  return new EdgeResponse(icon, {
+                    headers: { 'content-length': String(icon.length), 'content-type': 'image/png' },
+                  });
+                }
+                if (url.hostname === 'i.pximg.net' && path === jpegPath) {
+                  return new EdgeResponse(jpeg, {
+                    headers: { 'content-length': String(jpeg.length), 'content-type': 'image/jpeg' },
+                  });
                 }
                 if (url.hostname === 'i.pximg.net' && path === master(safe)) {
                   return new EdgeResponse('jpg', {
@@ -145,12 +182,22 @@ for (const target of ['site', 'api', 'image'] as const) {
         [safe],
       );
       if (store.value !== 'off') {
-        const result = await get(rank);
+        const key = cacheKey(parseQuery(new URL(rank, origin)), activePolicy({ PIXIV_MODE: 'web' }).policy);
+        const url = origin + '/_pixiviz/cache/1/' + store.value + '/' + key;
+        const saved = await cachedResponse(runtime, url);
+        await saved.body?.cancel();
+        const result = await get(rank + '&page=1');
+        assert.equal(result.headers.get('x-pixiviz-edge'), 'hit');
         assert.equal(result.headers.get('x-pixiviz-cache'), 'hit');
         assert.deepEqual(await result.json(), list);
         assert.equal(outbound.filter((path) => path === '/ranking.php').length, 1);
         const rows = await db.prepare('SELECT count(*) AS n FROM api_snapshots').first('n');
         assert.equal(rows, Number(store.value === 'd1'));
+        const used = await db
+          .prepare('SELECT used FROM api_cache_budget WHERE kind=?')
+          .bind(store.value === 'd1' ? 1 : 2)
+          .first('used');
+        assert.equal(used, 1, 'Only the cache fill should reserve a write');
         if (store.value === 'r2') {
           const objects = await (await runtime.getR2Bucket('ARCHIVE')).list();
           assert.equal(objects.objects.length, 1);
@@ -164,22 +211,48 @@ for (const target of ['site', 'api', 'image'] as const) {
       }
       await get('/v1/illust/detail?id=' + hidden, 403);
       if (target === 'api') {
+        if (store.value !== 'off') {
+          await db.prepare('INSERT INTO art_withdrawals(id,checked) VALUES (?,unixepoch())').bind(safe).run();
+          const filtered = await get(rank);
+          assert.equal(filtered.headers.get('x-pixiviz-edge'), 'hit');
+          assert.deepEqual(((await filtered.json()) as { illusts: unknown[] }).illusts, []);
+        }
         await get('/image/health', 404);
         await get('/account/library', 404);
         await get('/admin', 404);
       } else {
         await db
           .prepare('INSERT INTO site_config(revision,payload) VALUES(?,?)')
-          .bind(14, JSON.stringify({ settings: { registration: true } }))
+          .bind(14, JSON.stringify({ settings: { registration: true, sponsor: true } }))
           .run();
         const directory = (await (await get('/jdc')).json()) as { data: { revision: number } };
         assert.equal(directory.data.revision, 14);
         assert.deepEqual(await (await get('/announcements')).json(), { announcements: [] });
+        const base = origin + '/_pixiviz/cache/1/';
+        await cachedResponse(
+          runtime,
+          base +
+            'directory/' +
+            (env.SEARCH_DISABLED?.type === 'text' && env.SEARCH_DISABLED.value === '1'
+              ? 'limited'
+              : 'default'),
+        );
+        await cachedResponse(runtime, base + 'announcements');
+        const page = await (await get('/sponsor')).text();
+        assert.match(page, /匿名发电员/);
+        const digest = createHash('sha256')
+          .update(JSON.stringify([sponsor, policyHash, false]))
+          .digest('hex');
+        const projection = await (await cachedResponse(runtime, base + 'sponsors/' + digest)).text();
+        assert.match(projection, /匿名发电员/);
+        assert.doesNotMatch(projection, /hidden@example|never-cache/);
+        assert.match(await (await get('/sponsor')).text(), /匿名发电员/);
+        assert.equal(outbound.filter((path) => path === '/current').length, 1);
         await verifyMail(runtime, !!env.EMAIL);
         await get('/admin', 403);
         // Hold the upstream recommendation until the first page has arrived.
         // Rendering the ranking must not wait for or repeat that request.
-        const fallback = setTimeout(() => recommendations.resolve(), 5000);
+        const recommendationTimeout = setTimeout(() => recommendations.resolve(), 5000);
         try {
           const html = await (await get('/')).text();
           assert.ok(html.includes('湖上 ' + safe));
@@ -189,7 +262,7 @@ for (const target of ['site', 'api', 'image'] as const) {
           assert.ok(!html.includes('湖上 78001'));
           assert.ok(outbound.includes(related));
         } finally {
-          clearTimeout(fallback);
+          clearTimeout(recommendationTimeout);
           recommendations.resolve();
         }
         if (store.value !== 'off') {
@@ -219,7 +292,42 @@ for (const target of ['site', 'api', 'image'] as const) {
           .bind(15, JSON.stringify({ services: { images: [edge] } }))
           .run();
         const detail = await (await get('/pic/' + safe)).text();
+        assert.equal(
+          detail.match(/property="og:image" content="([^"]+)"/)?.[1],
+          (env.SITE_ORIGIN?.type === 'text' ? env.SITE_ORIGIN.value : origin) + '/og/pic/' + safe + '.png',
+        );
         assert.match(detail, /property="og:image" content="https:\/\/edge\.example\.org\/image\//);
+        const card = async (name: string) => {
+          const response = await get('/og/' + name + '.png');
+          assert.equal(response.headers.get('content-type'), 'image/png');
+          assert.equal(response.headers.get('set-cookie'), null);
+          if (name.includes('/')) assert.equal(response.headers.get('cache-control'), 'no-store');
+          const bytes = Buffer.from(await response.arrayBuffer());
+          const { width, height, format } = await sharp(bytes).metadata();
+          assert.deepEqual([width, height, format], [1200, 630, 'png']);
+          return bytes;
+        };
+        const artwork = await card('pic/' + safe);
+        assert.ok(outbound.includes(jpegPath));
+        const fallback = await card('artwork');
+        assert.ok(!artwork.equals(fallback));
+        const home = await card('home/day/' + safe);
+        const artist = await card('artist/' + art(safe).user.id);
+        assert.ok(!home.equals(artwork));
+        assert.ok(!artist.equals(artwork));
+        assert.ok(!artist.equals(await card('profile')));
+        assert.ok((await card('pic/' + hidden)).equals(fallback));
+        assert.ok(!outbound.includes('/c/480x960' + master(hidden)));
+        const day = await card('rank/day/2025-05-17');
+        assert.ok(!day.equals(await card('rank/day/2025-05-18')));
+        assert.ok(!day.equals(await card('rank/week/2025-05-17')));
+        for (const path of [
+          'search/lake.png',
+          'pic/0.png',
+          'rank/day/2025-02-31.png',
+          'privacy.png?title=unsafe',
+        ])
+          await get('/og/' + path, 404);
         await db
           .prepare('INSERT INTO site_config(revision,payload) VALUES(?,?)')
           .bind(16, JSON.stringify({ services: { api: [edge] } }))
@@ -238,9 +346,33 @@ for (const target of ['site', 'api', 'image'] as const) {
       const image = await get(preview);
       assert.equal(image.headers.get('set-cookie'), null);
       assert.equal(await image.text(), 'jpg');
-      await checkPreviewCache(runtime, preview);
+      const policy = target === 'site' ? activePolicy({ PIXIV_MODE: 'web' }).policy : policyHash;
+      const cached = await cachedResponse(runtime, origin + preview + '?' + new URLSearchParams({ policy }));
+      assert.equal(await cached.text(), 'jpg');
       assert.equal(await (await get(preview)).text(), 'jpg');
       assert.equal(outbound.filter((path) => path === master(safe)).length, 1);
+      for (const [path, source, mime] of [
+        [master(safe).replace('.jpg', '.png'), icon, 'png'],
+        [jpegPath, jpeg, 'jpeg'],
+      ] as const) {
+        for (const codec of ['webp', 'avif', mime]) {
+          const response = await runtime.dispatchFetch(origin + '/image' + path, {
+            headers: { accept: 'image/' + codec },
+          });
+          assert.equal(response.headers.get('content-type'), 'image/' + mime);
+          assert.doesNotMatch(response.headers.get('vary') || '', /Accept/i);
+          assert.match(response.headers.get('cache-control') || '', /no-transform/);
+          assert.deepEqual(Buffer.from(await response.arrayBuffer()), source);
+          if (codec === 'webp') {
+            // Wait for this request's background cache fill before checking another Accept.
+            const url = origin + '/image' + path + '?' + new URLSearchParams({ policy });
+            const cached = await cachedResponse(runtime, url);
+            assert.deepEqual(Buffer.from(await cached.arrayBuffer()), source);
+          }
+        }
+        assert.equal(outbound.filter((p) => p === path).length, 1);
+        assert.ok(!outbound.some((p) => p.includes('/cdn-cgi/') || p.endsWith('.wasm')));
+      }
     }
   });
 }
@@ -375,7 +507,7 @@ test('integrated Worker rechecks public node data and forwards only directory-ap
                 }
                 if (url.pathname === '/v1/illust/detail' && url.searchParams.get('id') === String(safe))
                   return EdgeResponse.json({ illust: art(safe) }, { headers: cors });
-                if (url.pathname === preview)
+                if (url.pathname === preview && request.headers.get('accept') === '*/*')
                   return new EdgeResponse('jpg', {
                     headers: {
                       'content-type': 'image/jpeg',
@@ -407,6 +539,7 @@ test('integrated Worker rechecks public node data and forwards only directory-ap
 
   const detailPage = await get('/pic/' + safe);
   assert.equal(detailPage.status, 200);
+  assert.equal(detailPage.headers.get('x-robots-tag'), 'noindex');
   assert.ok((await detailPage.text()).includes('湖上 ' + safe));
   assert.deepEqual(targets(), [edge + '/v1/illust/detail']);
 
@@ -431,10 +564,14 @@ test('integrated Worker rechecks public node data and forwards only directory-ap
   assert.deepEqual(targets(), [edge + '/v1/illust/rank']);
   const blocked = await get('/v1/illust/search?word=R18');
   assert.equal(blocked.status, 403);
+  assert.equal(blocked.headers.get('x-robots-tag'), 'noindex');
+  assert.equal(blocked.headers.get('cache-control'), 'private, no-store');
   assert.equal(((await blocked.json()) as { error: string }).error, 'filtered');
   assert.deepEqual(targets(), []);
 
-  const image = await get(preview);
+  const image = await runtime.dispatchFetch(origin + preview, {
+    headers: { ...headers, accept: 'image/avif,image/webp' },
+  });
   assert.equal(image.status, 200);
   assert.equal(image.headers.get('set-cookie'), null);
   assert.equal(await image.text(), 'jpg');
@@ -452,4 +589,104 @@ test('integrated Worker rechecks public node data and forwards only directory-ap
   assert.equal(direct.headers.get('x-pixiviz-source'), 'web');
   assert.deepEqual(targets(), ['https://www.pixiv.net/ranking.php']);
   assert.deepEqual(leaked, []);
+});
+
+test('archive uses local D1, R2 and the pinned node through the site even for automatic SSR', async (t) => {
+  const edge = 'https://edge.example.org';
+  const config = site();
+  config.env = {
+    ASSETS: config.env!.ASSETS,
+    DB: { type: 'd1', name: 'archive-test' },
+    ARTWORKS: { type: 'r2', name: 'private-artworks' },
+    API_STORAGE: { type: 'text', value: 'd1' },
+    DECISION_MODE: { type: 'text', value: 'off' },
+    PUBLIC_NODE: { type: 'text', value: edge },
+  };
+  let offline = false;
+  const calls: string[] = [];
+  const runtime = new Miniflare({
+    cf: false,
+    enableDevRegistry: false,
+    workers: [
+      {
+        config,
+        dev: {
+          outboundService: {
+            type: 'fetcher',
+            handler(request) {
+              const url = new URL(request.url);
+              calls.push(url.pathname);
+              if (offline || url.origin !== edge) return new EdgeResponse(null, { status: 502 });
+              const headers = { 'access-control-allow-origin': origin };
+              if (url.pathname === '/v1/illust/rank')
+                return EdgeResponse.json(
+                  {
+                    illusts: Array.from({ length: 25 }, (_, i) => art(38100 + i, { rank: i + 1 })),
+                    date: '2026-12-21',
+                    has_more: true,
+                  },
+                  { headers },
+                );
+              if (url.pathname === '/v1/illust/detail')
+                return EdgeResponse.json({ illust: art(38100, { caption: 'promoted' }) }, { headers });
+              return new EdgeResponse(null, { status: 404 });
+            },
+          },
+        },
+      },
+    ],
+  });
+  t.after(() => runtime.dispose());
+  await runtime.ready;
+  const db = await migrate(runtime, false);
+  await db
+    .prepare('INSERT INTO site_config(revision,payload) VALUES(1,?)')
+    .bind(JSON.stringify({ services: { api: [edge] } }))
+    .run();
+  const get = (path: string) => runtime.dispatchFetch(origin + path);
+  const expectCount = async (table: string, count: number) => {
+    const stmt = db.prepare('SELECT count(*) AS n FROM ' + table);
+    for (let n = 0; n < 80; n++) {
+      if ((await stmt.first('n')) === count) return;
+      await delay(25);
+    }
+    assert.fail(table + ' did not reach ' + count);
+  };
+  const html = await (await get('/rank')).text();
+  assert.ok(html.includes('湖上 38100'));
+  await expectCount('artwork_index', 25);
+  await expectCount('artwork_feeds', 1);
+  assert.deepEqual(calls, ['/v1/illust/rank']);
+  const bucket = await runtime.getR2Bucket('ARTWORKS');
+  assert.equal((await bucket.list({ prefix: 'works/v1/' })).objects.length, 1);
+  assert.equal(await db.prepare('SELECT refs FROM artwork_packs').first('refs'), 25);
+  const one = '/v1/illust/detail?id=38100';
+  await (await get(one)).body?.cancel();
+  await expectCount('artwork_pending', 1);
+  await db.prepare('UPDATE artwork_state SET next_check=unixepoch()-1').run();
+  await (await get('/v1/illust/rank?mode=week')).body?.cancel();
+  await expectCount('artwork_pending', 0);
+  assert.equal((await bucket.list()).objects.length, 2);
+  assert.equal(await db.prepare('SELECT refs FROM artwork_packs ORDER BY id LIMIT 1').first('refs'), 24);
+  offline = true;
+  await db.prepare('DELETE FROM api_snapshots').run();
+  await db.prepare('DELETE FROM art_cards').run();
+  const cache = (await runtime.getCaches()).default;
+  const policy = activePolicy({ publicSource: { origin: edge, read: async () => assert.fail() } }).policy;
+  const key = cacheKey(parseQuery(new URL(rank, origin)), policy);
+  await cache.delete(origin + '/_pixiviz/cache/1/d1/' + key);
+  const fallback = await get(rank);
+  assert.equal(fallback.headers.get('x-pixiviz-cache'), 'stale');
+  assert.equal(fallback.headers.get('x-pixiviz-source'), 'archive');
+  const data = (await fallback.json()) as { illusts: { id: number; caption: string }[] };
+  assert.equal(data.illusts.length, 25);
+  assert.equal(data.illusts[0].caption, 'promoted');
+  assert.equal(data.illusts[0].id, 38100);
+  const stalePage = await (await get('/rank')).text();
+  assert.ok(stalePage.includes('本地备选'));
+  assert.match(stalePage, /x-pixiviz-cache.{1,12}stale/);
+  await db.prepare('INSERT INTO art_withdrawals(id,checked) VALUES(38100,unixepoch())').run();
+  const reduced = (await (await get(rank)).json()) as { illusts: { id: number }[] };
+  assert.equal(reduced.illusts.length, 24);
+  assert.equal(reduced.illusts[0].id, 38101);
 });

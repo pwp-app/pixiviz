@@ -1,9 +1,9 @@
-import { getBoot } from '#lib/server/directory.ts';
+import { publishedDirectory } from '#lib/server/directory.ts';
 import { originsForMigration } from '#lib/server/migration.ts';
 import type { RequestHandler } from './$types';
 
 export const GET: RequestHandler = async ({ url }) => {
-  const { directory } = await getBoot();
+  const directory = await publishedDirectory(url);
   const { from, to, target, previous } = originsForMigration(directory, url.origin);
   return Response.json(
     {

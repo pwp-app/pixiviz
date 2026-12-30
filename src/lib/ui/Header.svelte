@@ -11,7 +11,6 @@
   import Bell from '@lucide/svelte/icons/bell';
   import User from '@lucide/svelte/icons/user-round';
   import { context } from '#lib/client/site.svelte.ts';
-  import NoticeInbox from './NoticeInbox.svelte';
   import Search from './Search.svelte';
 
   const app = context();
@@ -44,7 +43,7 @@
 <header class="wrap">
   <div class="bar">
     <a href="/" aria-label="Pixiviz 首页" class="logo">
-      <span><img src="/icons/android-chrome-192x192.png" alt="" width="40" height="40" /></span>
+      <span><img class="fade" src="/icons/android-chrome-192x192.png" alt="" width="40" height="40" /></span>
       <span class="wordmark">Pixiviz</span>
     </a>
     <nav aria-label="主导航">
@@ -73,7 +72,9 @@
           <Bell size={20} />{#if app.unread.length}<i></i>{/if}
         </button>
         {#if bell && app.panel === 'notices'}
-          <NoticeInbox anchor={bell} id={inboxId} />
+          {#await import('./NoticeInbox.svelte') then inbox}
+            <inbox.default anchor={bell} id={inboxId} />
+          {/await}
         {/if}
       {/if}
       <button class="icon" aria-label="下载管理" title="下载管理" onclick={() => (app.panel = 'downloads')}>

@@ -14,6 +14,7 @@ const optionalSecrets = [
 ];
 const settings = [
   'PIXIV_USER_AGENT',
+  'IMAGE_CACHE_MAX_BYTES',
   'DECISION_MODE',
   'DECISION_MODEL',
   'DECISION_SAMPLE',
@@ -39,6 +40,8 @@ export default defineConfig(({ mode }) => {
   const names = (process.env.PIXIVIZ_SECRETS || '').split(',').map((key) => key.trim());
   const mail = process.env.PIXIVIZ_MAIL_FROM;
   const store = value('API_STORAGE') || 'd1';
+  const artworks = value('ARTWORK_STORAGE') || 'off';
+  if (!['off', 'r2'].includes(artworks)) throw new Error('Invalid PIXIVIZ_ARTWORK_STORAGE');
   const domains = local
     ? []
     : (process.env.PIXIVIZ_DOMAINS || '')
@@ -50,6 +53,7 @@ export default defineConfig(({ mode }) => {
       throw new Error('PIXIVIZ_DOMAINS must contain bare domain names');
   }
   const env = {
+    ...(domains[0] ? { SITE_ORIGIN: bindings.text('https://' + domains[0]) } : {}),
     DB: bindings.d1({
       name: 'pixiviz',
       id:
@@ -67,7 +71,14 @@ export default defineConfig(({ mode }) => {
         }
       : {}),
     ...(store === 'r2' ? { ARCHIVE: bindings.r2({ name: 'pixiviz-api' }) } : {}),
+    ...(artworks === 'r2' && store !== 'off'
+      ? {
+          ARTWORKS: bindings.r2({ name: 'pixiviz-artworks' }),
+          ARTWORK_DAILY_LIMIT: bindings.text(value('ARTWORK_DAILY_LIMIT') || 'auto'),
+        }
+      : {}),
     API_STORAGE: bindings.text(store),
+    API_SNAPSHOT_DAILY_LIMIT: bindings.text(value('API_SNAPSHOT_DAILY_LIMIT') || 'auto'),
     PIXIV_MODE: bindings.text(value('PIXIV_MODE') || 'auto'),
     ...Object.fromEntries(
       optionalSecrets

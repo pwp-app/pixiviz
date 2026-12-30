@@ -10,6 +10,92 @@ const noul = (noul: number) => ({ type: 'noul', noul });
 const answers = (...values: unknown[]) =>
   Response.json({ answers: Object.fromEntries(values.map((item, i) => ['q' + i, item])) });
 
+test('both search APIs and autocomplete reject invalid or blocked terms before any upstream call', async (t) => {
+  const { DB, sqlite } = database(t);
+  let calls = 0;
+  const env: DecisionEnv = {
+    DB,
+    OPENROUTER_API_KEY: 'test-only',
+    request: mock(() => {
+      calls++;
+      return answers(noul(0));
+    }),
+  };
+  for (const path of ['illust/search?word=', 'user/search?keyword=', 'search/suggestions?keyword=']) {
+    for (const word of [
+      '\u200b',
+      'x'.repeat(101),
+      'lake\n',
+      'x\u202ey',
+      'Ｒ\u034f１８',
+      'https://example.org/内衣',
+    ]) {
+      const response = await api(local('/v1/' + path + encodeURIComponent(word)), env, 'client');
+      expectPrivate(response);
+      assert.equal(response.status, /１８|内衣/.test(word) ? 403 : 400);
+      assert.ok(!(await response.text()).includes(word));
+    }
+    const disabled = await api(local('/v1/' + path + 'lake'), { ...env, SEARCH_DISABLED: '1' });
+    assert.equal(disabled.status, 503);
+    expectPrivate(disabled);
+  }
+  assert.equal(calls, 0);
+  assert.equal(sqlite.prepare('SELECT count(*) AS n FROM api_snapshots').get()?.n, 0);
+
+  function expectPrivate(response: Response) {
+    assert.equal(response.headers.get('cache-control'), 'private, no-store');
+    assert.equal(response.headers.get('x-robots-tag'), 'noindex');
+  }
+});
+
+test('mandatory search cannot show a locally reviewed result when the second check runs out of quota', async (t) => {
+  for (const path of ['illust/search?word=内衣', 'user/search?keyword=内衣', 'illust/search?word=lake']) {
+    const { DB, sqlite } = database(t);
+    const env = {
+      DB,
+      OPENROUTER_API_KEY: 'test-only',
+      PIXIV_MODE: 'app',
+      PIXIV_ACCESS_TOKEN: 'test-only',
+      DECISION_FREE_DAILY_LIMIT: '1',
+      request: mock((url) => {
+        if (url.hostname === 'openrouter.ai') return answers(noul(0));
+        return Response.json({
+          illusts: [art(1930)],
+          user_previews: [{ user: art(1930).user, illusts: [art(1930)] }],
+        });
+      }),
+    };
+    const response = await api(local('/v1/' + path), env, path.includes('lake') ? '' : 'client');
+    assert.equal(response.status, 503);
+    assert.equal((await response.json()).error, 'moderation_budget');
+    assert.equal(sqlite.prepare('SELECT count(*) AS n FROM api_snapshots').get()?.n, 0);
+    assert.equal(sqlite.prepare('SELECT count(*) AS n FROM art_cards').get()?.n, 0);
+  }
+});
+
+test('search throttling and failed withdrawal checks cannot expose previous results', async (t) => {
+  const { DB, sqlite } = database(t);
+  const req = local('/v1/illust/search?word=lake');
+  const env = { DB, PIXIV_MODE: 'web' };
+  const store = snapshots(DB);
+  const key = cacheKey(parseQuery(new URL(req.url)), activePolicy(env).policy);
+  const data = { illusts: [art(1960)], has_more: false };
+  await store.put(key, JSON.stringify({ source: 'web', created: Date.now() - 600_000, data }));
+  const throttled = await api(req, {
+    ...env,
+    request: mock(() => new Response(null, { status: 429 })),
+  });
+  assert.equal(throttled.status, 429);
+  assert.equal((await throttled.json()).error, 'rate_limited');
+  sqlite.exec('DROP TABLE art_withdrawals');
+  const unavailable = await api(req, {
+    ...env,
+    request: mock(() => Response.json({ body: { illustManga: { data: data.illusts, lastPage: 1 } } })),
+  });
+  assert.equal(unavailable.status, 503);
+  assert.equal((await unavailable.json()).error, 'moderation_unavailable');
+});
+
 test('search sampling escalates to required review and does not send blocked text or partial input', async (t) => {
   const { DB, sqlite } = database(t);
   const requests: string[] = [];
@@ -25,6 +111,8 @@ test('search sampling escalates to required review and does not send blocked tex
       const body = JSON.parse(String(init.body));
       assert.deepEqual(body.provider, { data_collection: 'deny', zdr: true });
       assert.equal(body.questions.q0.type, 'noul');
+      assert.match(body.questions.q0.instructions, /Chinese politically sensitive content/);
+      assert.match(body.questions.q0.criteria.true, /Chinese political/);
       assert.equal(body.model, 'perplexity/pplx-decider-v1.3:free');
       requests.push(String(init.body));
       return answers(noul(0.1));
@@ -129,6 +217,39 @@ test('rejected, refused, malformed and oversized answers cannot admit unchecked 
     },
   );
   assert.deepEqual(sizes, [40, 3]);
+});
+
+test('mandatory and elevated searches cannot use or populate ordinary snapshots or recommendation cards', async (t) => {
+  const { DB, sqlite } = database(t);
+  let calls = 0;
+  const env: DecisionEnv = {
+    DB,
+    OPENROUTER_API_KEY: 'test-only',
+    DECISION_SAMPLE: '1',
+    request: mock((url) => {
+      if (url.hostname === 'openrouter.ai') return answers(noul(0.01));
+      return Response.json({ body: { illustManga: { data: [art(7900 + ++calls)], lastPage: 1 } } });
+    }),
+  };
+  const get = (word: string, client: string) =>
+    api(local('/v1/illust/search?word=' + encodeURIComponent(word)), env, client);
+  assert.equal((await get('lake', 'normal')).headers.get('x-pixiviz-cache'), 'miss');
+  for (const word of ['内衣', 'lake', '内衣']) {
+    const response = await get(word, 'elevated');
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('x-pixiviz-cache'), 'off');
+    assert.notEqual((await response.json()).illusts[0].id, 7901);
+  }
+  assert.equal((await get('lake', 'normal')).headers.get('x-pixiviz-cache'), 'hit');
+  assert.equal(calls, 4);
+  assert.equal(sqlite.prepare('SELECT count(*) n FROM api_snapshots').get()?.n, 1);
+  assert.deepEqual(
+    sqlite
+      .prepare('SELECT id FROM art_cards')
+      .all()
+      .map((row) => row.id),
+    [7901],
+  );
 });
 
 test('model precedes both snapshot and index writes and search cache hits still undergo sampling', async (t) => {

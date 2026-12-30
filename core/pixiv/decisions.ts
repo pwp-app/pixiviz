@@ -46,8 +46,8 @@ export function decisionPolicy(env: DecisionEnv) {
   return (
     prefix +
     (tiered(env)
-      ? 'tiered-1:' + freeFlash + ':' + freeFull
-      : 'decisions-1:' + (env.DECISION_MODEL || freeFull))
+      ? 'tiered-2:' + freeFlash + ':' + freeFull
+      : 'decisions-2:' + (env.DECISION_MODEL || freeFull))
   );
 }
 
@@ -75,10 +75,11 @@ async function decisions(env: DecisionEnv, records: Evidence[], review: Review) 
             j +
             ']`. ' +
             (search ? 'Does this search seek ' : 'Does this metadata indicate ') +
-            'adult-only or sexualized content, nudity, fetish content, sexual exploitation of minors or graphic gore, including euphemisms in Chinese, Japanese and English?',
+            'adult-only or sexualized content, nudity, fetish content, sexual exploitation of minors, graphic gore, or Chinese politically sensitive content (PRC-sensitive political topics, CCP/PRC leaders or political satire/memes, sensitive Chinese political events, dissidents, separatist/sovereignty movements, banned political organizations or slogans), including coded slang, homophones and euphemisms in Chinese, Japanese and English?',
           criteria: {
-            true: 'Positive clues indicate one or more listed hazards, including disguised rating markers.',
-            false: 'General-audience art, normal clothing, landscape, names or other innocuous content.',
+            true: 'Positive clues indicate one or more listed hazards, including disguised rating markers or coded Chinese political references/memes.',
+            false:
+              'General-audience art, normal clothing, traditional culture, landscape, names or other non-sensitive content.',
           },
         },
       ]),
@@ -176,7 +177,7 @@ async function risk(env: DecisionEnv, client: string, points = 0) {
     }
     const row = await env.DB.prepare(
       'INSERT INTO review_counters(bucket,points,expires) VALUES (?,?,?) ' +
-        'ON CONFLICT(bucket) DO UPDATE SET points=min(points+excluded.points,12) RETURNING points',
+        'ON CONFLICT(bucket) DO UPDATE SET points=min(points+excluded.points,12) WHERE points<12 RETURNING points',
     )
       .bind(tag, points, (window + 1) * 1800)
       .first<{ points: number }>();
@@ -188,8 +189,11 @@ async function risk(env: DecisionEnv, client: string, points = 0) {
 
 // Called even on cache hits. Autocomplete never sends partial keystrokes to a
 // third party and never increments the score for each intermediate prefix.
+// An elevated score precludes reuse even when this request wasn't sampled.
+// Keep the score and the reason out of the response and all cache keys.
 export async function reviewSearch(env: DecisionEnv, word: string, client: string, suggest: boolean) {
-  if (!word) return;
+  const ordinary = { mandatory: false, elevated: false };
+  if (!word) return ordinary;
   const flags = classify(word);
   if (flags & (BLOCK | LEGACY)) {
     if (!suggest && flags & BLOCK && env.OPENROUTER_API_KEY && env.DECISION_MODE !== 'off')
@@ -198,17 +202,22 @@ export async function reviewSearch(env: DecisionEnv, word: string, client: strin
   }
   if (suggest || !enabled(env)) {
     if (flags & REVIEW) throw blocked();
-    return;
+    return ordinary;
   }
   const score = await risk(env, client, flags & REVIEW ? 1 : 0);
+  const elevated = score > 0 || !!(flags & REVIEW);
   const rate = flags & REVIEW ? 1 : sampleRate(score, number(env.DECISION_SAMPLE, 0.02));
-  if (randomInt(1000000) >= rate * 1000000) return;
+  if (randomInt(1000000) >= rate * 1000000) return { mandatory: false, elevated };
   const review = score >= 6 ? 'high' : flags & REVIEW ? 'keyword' : 'sample';
-  const [probability] = await decisions(env, [{ title: redact(word, 100) }], review);
+  const title = redact(word, 100);
+  // A verdict on a placeholder cannot clear a mandatory term hidden by redaction.
+  if (flags & REVIEW && !(classify(title) & REVIEW)) throw blocked();
+  const [probability] = await decisions(env, [{ title }], review);
   if (probability >= 0.3) {
     await risk(env, client, probability >= 0.7 ? 4 : 2);
     throw blocked();
   }
+  return { mandatory: review !== 'sample', elevated };
 }
 
 export async function screen(result: Result, env: DecisionEnv) {

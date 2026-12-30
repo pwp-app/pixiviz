@@ -2,23 +2,25 @@ import { self } from '$app/service-worker';
 import { immutable, assets } from '$app/manifest';
 import { version } from '$app/env';
 import { publicPath } from '../lib/links';
+import { canStoreImageBytes, imageCacheIdentity, previewInfo } from '../lib/image-cache-guard';
+import { readBytes } from '../../core/image/format';
 import { policyHash } from '../../core/safety/version';
 
 const prefix = 'pixiviz-v2-';
 const shell = prefix + 'shell-' + version;
-const thumbnails = prefix + 'thumbs-' + policyHash;
+const thumbnails = prefix + 'thumbs-v3-' + policyHash;
 const offline = '/offline';
-const pages = new Set([offline, '/history', '/collection']);
+const pages = new Set([offline, '/history', '/collection', '/about', '/privacy', '/tos']);
 const absolute = ({ path }: { path: string }) => new URL(path, self.location.href).pathname;
 const versioned = new Set(immutable.map(absolute));
 const files = new Set([
   ...versioned,
   ...assets.map(absolute).filter((path) => /^\/(?:icons\/|favicon\.png)/.test(path)),
 ]);
-const maxImages = 120;
+const maxImages = 256;
 const maxSize = 512 * 1024;
-const fresh = 300000;
-const offlineLife = 24 * 60 * 60 * 1000;
+const fresh = 7 * 24 * 60 * 60 * 1000;
+const offlineLife = 30 * 24 * 60 * 60 * 1000;
 
 async function install() {
   const cache = await caches.open(shell);
@@ -70,11 +72,45 @@ async function retireLegacy() {
   }
 }
 
+// Migrate only the same moderation policy. Read at most one bounded body per
+// slot, preserving its age so upgrading the app never renews an offline copy.
+async function migratePreviews(names: string[]) {
+  const sources = new Map<string, { cache: Cache; request: Request; revision: string }>();
+  for (const name of [prefix + 'thumbs-' + policyHash, prefix + 'thumbs-v2-' + policyHash]) {
+    if (!names.includes(name)) continue;
+    const cache = await caches.open(name);
+    for (const request of (await cache.keys()).slice(-maxImages)) {
+      const url = new URL(request.url);
+      if (/^\?format=(source|webp|avif)$/.test(url.search)) url.search = '';
+      const image = imageCacheIdentity(url, self.location.origin);
+      if (!image || (sources.get(image.key)?.revision || '') > image.revision) continue;
+      sources.delete(image.key);
+      sources.set(image.key, { cache, request, revision: image.revision });
+    }
+  }
+  if (!sources.size) return;
+  const target = await caches.open(thumbnails);
+  for (const [key, source] of [...sources].slice(-maxImages)) {
+    try {
+      const response = await source.cache.match(source.request, { ignoreVary: true });
+      if (!response) continue;
+      const savedAt = Number(response.headers.get('x-saved-at'));
+      const age = Date.now() - savedAt;
+      if (!(age >= 0 && age < offlineLife)) continue;
+      await savePreview(target, key, source.revision, response, savedAt);
+    } catch {
+      // An incomplete or evicted entry should not interrupt activation.
+    }
+  }
+}
+
 self.addEventListener('activate', (event) => {
   event.waitUntil(retireLegacy().catch(() => {}));
   event.waitUntil(
     (async () => {
-      for (const name of await caches.keys()) {
+      const names = await caches.keys();
+      await migratePreviews(names).catch(() => {});
+      for (const name of names) {
         if (name.startsWith(prefix) && name !== shell && name !== thumbnails) await caches.delete(name);
       }
       await self.clients.claim();
@@ -116,54 +152,130 @@ async function navigate(request: Request, path: string) {
   });
 }
 
+type Preview = NonNullable<ReturnType<typeof imageCacheIdentity>>;
+type PreviewResult = { response: Response; saving?: Promise<void> };
+const pending = new Map<string, Promise<void>>();
 let queue = Promise.resolve();
-async function thumbnail(event: FetchEvent) {
-  const request = event.request;
+let availableSlots = 0;
+
+// Keep the first response streaming. A concurrent request from another node
+// waits for this slot's validated write, never for unrelated image downloads.
+function servePreview(event: FetchEvent, url: URL, image: Preview) {
+  const previous = pending.get(image.key) ?? Promise.resolve();
+  const load = previous.then(() => mediaImage(event.request, url, image));
+  const done = load
+    .then(({ saving }) => saving)
+    .catch(() => {})
+    .finally(() => {
+      if (pending.get(image.key) === done) pending.delete(image.key);
+    });
+  pending.set(image.key, done);
+  event.waitUntil(done);
+  event.respondWith(load.then(({ response }) => response));
+}
+
+async function mediaImage(request: Request, url: URL, { key, revision }: Preview): Promise<PreviewResult> {
+  const sameOrigin = url.origin === self.location.origin;
+  const accept = request.headers.get('accept');
   const cache = await caches.open(thumbnails);
-  const hit = await cache.match(request);
+  const stored = await cache.match(key);
+  const savedRevision = stored?.headers.get('x-pixiviz-upload') || '';
+  const hit = savedRevision === revision ? stored : undefined;
   const age = Date.now() - Number(hit?.headers.get('x-saved-at'));
-  if (hit && age >= 0 && age < fresh) return hit;
+  if (hit && age >= 0 && age < fresh) return { response: hit };
+
   let result: Response;
   try {
-    result = await fetch(request);
+    result = sameOrigin
+      ? await fetch(request)
+      : await fetch(
+          new Request(request.url, {
+            mode: 'cors',
+            headers: accept ? { Accept: accept } : {},
+            credentials: 'omit',
+            redirect: 'manual',
+            referrerPolicy: 'no-referrer',
+          }),
+        );
   } catch (error) {
-    if (hit && age >= 0 && age < offlineLife) return hit;
-    if (hit) await cache.delete(request);
+    if (hit && age >= 0 && age < offlineLife) return { response: hit };
+    if (!sameOrigin && request.mode === 'no-cors') return { response: await fetch(request) };
+    if (hit) await cache.delete(key);
     throw error;
   }
+
   if (result.status === 403 || result.status === 404 || result.status === 410) {
-    if (hit) await cache.delete(request);
-    return result;
+    if (stored && savedRevision <= revision) await cache.delete(key);
+    return { response: result };
   }
-  const size = Number(result.headers.get('content-length'));
-  if (
-    result.status === 200 &&
-    !result.redirected &&
-    size > 0 &&
-    size <= maxSize &&
-    /^image\//.test(result.headers.get('content-type') || '') &&
-    !/no-store|private/i.test(result.headers.get('cache-control') || '')
-  ) {
-    const copy = result.clone();
-    const headers = new Headers(copy.headers);
-    headers.set('x-saved-at', String(Date.now()));
-    const save = async () => {
-      await cache.put(request, new Response(copy.body, { headers }));
-      const entries = await cache.keys();
-      await Promise.all(
-        entries.slice(0, Math.max(0, entries.length - maxImages)).map((key) => cache.delete(key)),
-      );
+  if (result.status >= 500 && hit && age >= 0 && age < offlineLife) {
+    void result.body?.cancel();
+    return { response: hit };
+  }
+
+  if (savedRevision <= revision && previewInfo(result, maxSize)) {
+    return {
+      response: result,
+      saving: savePreview(cache, key, revision, result.clone()),
     };
-    queue = queue.then(save).catch(() => {});
-    event.waitUntil(queue);
   }
-  return result;
+  return { response: result };
+}
+
+async function savePreview(
+  cache: Cache,
+  key: string,
+  revision: string,
+  copy: Response,
+  savedAt = Date.now(),
+) {
+  const info = previewInfo(copy, maxSize);
+  if (!info || !copy.body) return;
+  const bytes = await readBytes(copy.body, info.length);
+  if (!canStoreImageBytes(copy, bytes, maxSize)) return;
+  // ETags, Vary and other source-specific headers cannot follow this copy
+  // across proxy hosts. The actual MIME type travels with the stored bytes.
+  const headers = new Headers({
+    'content-type': info.mime,
+    'content-length': String(bytes.byteLength),
+    'access-control-allow-origin': '*',
+    'cross-origin-resource-policy': 'cross-origin',
+    'x-pixiviz-upload': revision,
+    'x-saved-at': String(savedAt),
+  });
+  const save = async () => {
+    await cache.put(key, new Response(bytes, { headers }));
+    if (--availableSlots < 0) {
+      const entries = await cache.keys();
+      // Trim in batches to keep the 256-entry bound without scanning on every write.
+      if (entries.length > maxImages) {
+        await Promise.all(
+          entries.slice(0, entries.length - maxImages + 24).map((item) => cache.delete(item)),
+        );
+        availableSlots = 24;
+      } else availableSlots = maxImages - entries.length;
+    }
+  };
+  queue = queue.then(save).catch(() => {});
+  return queue;
 }
 
 self.addEventListener('fetch', (event) => {
   const req = event.request;
-  if (req.method !== 'GET' || req.headers.has('range') || req.headers.has('authorization')) return;
+  if (
+    req.method !== 'GET' ||
+    req.cache === 'no-store' ||
+    req.headers.get('accept') === 'application/octet-stream' ||
+    ['range', 'if-range', 'if-none-match', 'if-modified-since', 'authorization'].some((h) =>
+      req.headers.has(h),
+    )
+  )
+    return;
   const url = new URL(req.url);
+  if (req.destination === 'image') {
+    const image = imageCacheIdentity(url, self.location.origin);
+    if (image) return servePreview(event, url, image);
+  }
   if (url.origin !== self.location.origin) return;
   if (req.mode === 'navigate') {
     if (/^\/(?:v1|image|account|jdc|\.well-known)(?:\/|$)/.test(url.pathname)) return;
@@ -178,10 +290,5 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       caches.match(url.href, { cacheName: shell, ignoreVary: true }).then((hit) => hit || fetch(req)),
     );
-  } else if (
-    req.destination === 'image' &&
-    /^\/image\/c\/[^/]+\/(?:img-master|custom-thumb)\//.test(url.pathname)
-  ) {
-    event.respondWith(thumbnail(event));
   }
 });
