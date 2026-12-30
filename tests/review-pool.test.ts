@@ -77,7 +77,7 @@ function pool() {
     sync: async () => {},
   };
   const env = { OPENROUTER_API_KEY: key, POOL: { idFromName: (s: string) => s, get: (): ReviewPool => obj } };
-  const obj = new ReviewPool({ storage }, env);
+  let obj = new ReviewPool({ storage }, env);
   const call = (token = signedReview(key, payload)) =>
     service.fetch(
       new Request('https://pool.test/review', {
@@ -87,7 +87,13 @@ function pool() {
       }),
       env,
     );
-  return { call, ledger: () => ledger! };
+  return {
+    call,
+    ledger: () => ledger!,
+    restart: () => {
+      obj = new ReviewPool({ storage }, env);
+    },
+  };
 }
 const endpoint = (price = '0.00000002') =>
   Response.json({
@@ -183,4 +189,46 @@ test('a shared node never falls back to direct paid chat or indexes local-only r
     throw new Error('offline');
   });
   await assert.rejects(reviewSearch(env, '内衣', 'visitor', false), /moderation_unavailable/);
+});
+
+test('a lost provider response keeps the full reservation across object restarts', async (t) => {
+  t.mock.method(Date, 'now', () => now);
+  const p = pool();
+  let chargedCalls = 0;
+  t.mock.method(
+    globalThis,
+    'fetch',
+    mock((url, init) => {
+      assert.equal(init.redirect, 'manual');
+      if (url.pathname.endsWith('/key')) return account(0, (monthly - hold) / 1e6);
+      if (url.pathname.endsWith('/endpoints')) return endpoint();
+      chargedCalls++;
+      throw new Error('timeout after dispatch');
+    }),
+  );
+  assert.equal((await p.call()).status, 503);
+  assert.equal(p.ledger().spent, monthly);
+  p.restart();
+  assert.equal((await p.call()).status, 204);
+  assert.equal(chargedCalls, 1);
+});
+
+test('unknown account usage or a redirect prevents all model calls', async (t) => {
+  t.mock.method(Date, 'now', () => now);
+  let requests = 0;
+  t.mock.method(
+    globalThis,
+    'fetch',
+    mock((url, init) => {
+      assert.equal(init.redirect, 'manual');
+      assert.equal(url.pathname, '/api/v1/key');
+      requests++;
+      return requests === 1
+        ? Response.redirect('https://example.org')
+        : Response.json({ data: { free_model_daily_requests: { remaining: 0, limit: 1000 } } });
+    }),
+  );
+  assert.equal((await pool().call()).status, 503);
+  assert.equal((await pool().call()).status, 503);
+  assert.equal(requests, 2);
 });

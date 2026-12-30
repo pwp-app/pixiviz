@@ -7,5 +7,5 @@
   "preview_urls": false,
   "observability": { "enabled": false },
   "durable_objects": { "bindings": [{ "name": "POOL", "class_name": "ReviewPool" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ReviewPool"] }]
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ReviewPool"] }],
 }
