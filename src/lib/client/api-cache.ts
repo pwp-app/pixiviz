@@ -91,6 +91,10 @@ function getDb(): Promise<IDBPDatabase<ApiCacheSchema> | undefined> {
   }).catch(() => undefined));
 }
 
+export function isApiCacheActive(): boolean {
+  return clientActive;
+}
+
 export function enableApiCache() {
   clientActive = true;
   void loadPersistedDenials();
@@ -314,6 +318,24 @@ function validateEntry<R extends Route>(
   } catch {
     return;
   }
+}
+
+export function peekSwrApiCache<R extends Route>(
+  route: R,
+  params: CacheParams,
+  now = Date.now(),
+): { value: Responses[R]; stale: boolean } | undefined {
+  if (!clientActive || route.includes('search')) return;
+  const key = apiCacheKey(route, params);
+  const mem = memory.get(key);
+  if (!mem) return;
+  const valid = validateEntry(route, params, mem, swrTtl(route, params), now);
+  if (valid) {
+    touchMemory(mem);
+    return { value: valid, stale: now - mem.savedAt >= freshTtl(route, params) };
+  }
+  if (mem.policy !== policyHash || now - mem.savedAt >= OFFLINE_TTL) memory.delete(key);
+  return;
 }
 
 export async function readSwrApiCache<R extends Route>(

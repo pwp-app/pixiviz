@@ -1,9 +1,17 @@
 <script lang="ts">
+  import { browser } from '$app/env';
   import Broken from '@lucide/svelte/icons/image-off';
   import { untrack } from 'svelte';
   import { artworkId, imagePath, proxyPaths } from '#core/images.ts';
   import { probeImageDenial } from '#lib/client/api-cache.ts';
-  import { forgetPreview, previewKey, rememberPreview, showPreview } from '#lib/client/image-preview.ts';
+  import {
+    forgetPreview,
+    isDecodedUrl,
+    previewKey,
+    rememberDecodedUrl,
+    rememberPreview,
+    showPreview,
+  } from '#lib/client/image-preview.ts';
   import { nodes, terminal } from '#lib/client/nodes.ts';
   import { context } from '#lib/client/site.svelte.ts';
 
@@ -87,9 +95,16 @@
   function observe(img: HTMLImageElement, path: string) {
     // A declarative onerror emits inline SSR code, blocked by script-src-attr.
     // Also handle errors that occurred before hydration installed the listener.
+    const resolved = img.currentSrc || img.src;
+    const seen = isDecodedUrl(resolved);
+    if (!img.classList.contains('loaded') && seen && img.complete && img.naturalWidth > 0) {
+      img.classList.add('instant', 'loaded');
+    }
     const loaded = img.classList.contains('loaded');
     let clear = preview && !loaded ? showPreview(img, preview, blurhash, stageAspect) : undefined;
     const ready = () => {
+      if (seen) img.classList.add('instant');
+      rememberDecodedUrl(img.currentSrc || img.src);
       clear?.(true);
       clear = undefined;
       rememberPreview(preview, img, blurhash);
@@ -110,11 +125,24 @@
   }
 </script>
 
-{#if current}
+{#if defer && src && denied !== src && !failed.length}
+  <noscript>
+    <img
+      src={browser ? undefined : current}
+      {alt}
+      loading="lazy"
+      decoding="async"
+      style:object-fit={fit}
+      style:object-position={position}
+      referrerpolicy="no-referrer"
+      crossorigin={local ? undefined : 'anonymous'}
+    />
+  </noscript>
+{:else if current}
   {#if defer}
     <noscript>
       <img
-        src={current}
+        src={browser ? undefined : current}
         {alt}
         loading="lazy"
         decoding="async"

@@ -1,5 +1,7 @@
 <script lang="ts">
   import { Skeleton } from '@any-design/anyui/svelte';
+  import { untrack } from 'svelte';
+  import { snapshot } from '$app/navigation';
   import { context } from '#lib/client/site.svelte.ts';
   import { explain } from '#lib/client/errors.ts';
   import Heart from '@lucide/svelte/icons/heart';
@@ -15,6 +17,9 @@
   import Modal from './Modal.svelte';
   import Seo from './Seo.svelte';
 
+  const INITIAL_BATCH = 36;
+  const NEXT_BATCH = 48;
+
   let { history = false }: { history?: boolean } = $props();
   const app = context();
   const user = app.user;
@@ -22,22 +27,56 @@
   let query = $state('');
   let searchField = $state<HTMLInputElement>();
   let folder = $state('');
+  let limit = $state(INITIAL_BATCH);
+  let sentinel = $state<HTMLDivElement>();
+  snapshot({
+    id: untrack(() => (history ? 'history-shelf' : 'collection-shelf')),
+    capture: () => (limit > INITIAL_BATCH || folder || query ? { limit, folder, query } : undefined),
+    restore: (saved) => {
+      if (!saved) return;
+      folder = saved.folder;
+      query = saved.query;
+      limit = Math.max(INITIAL_BATCH, saved.limit);
+    },
+  });
   let groups = $derived(Object.keys(user.library.folders));
   let selected = $derived(folder && groups.includes(folder) ? folder : '');
   let source = $derived(
     history ? user.library.history : selected ? user.library.folders[selected] : user.favorites,
   );
+  let needle = $derived(query.trim().toLowerCase());
   let list = $derived(
-    source.filter((item) =>
-      [item.title, item.user.name, String(item.id)].some((value) =>
-        value.toLowerCase().includes(query.trim().toLowerCase()),
-      ),
-    ),
+    needle
+      ? source.filter(
+          (item) =>
+            item.title.toLowerCase().includes(needle) ||
+            item.user.name.toLowerCase().includes(needle) ||
+            String(item.id).includes(needle),
+        )
+      : source,
   );
+  let displayed = $derived(list.length > limit ? list.slice(0, limit) : list);
+  let hasMore = $derived(list.length > limit);
+
+  $effect(() => {
+    if (limit >= list.length || !sentinel || !window.IntersectionObserver) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          limit = Math.min(list.length, limit + NEXT_BATCH);
+        }
+      },
+      { rootMargin: '0px 0px 1000px' },
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  });
+
   async function clearHistory() {
     try {
       await user.edit({ kind: 'clear', before: Date.now() });
       query = '';
+      limit = INITIAL_BATCH;
       app.notify('已清空浏览历史');
     } catch (error) {
       app.notify(explain(error));
@@ -107,7 +146,10 @@
             { value: '', text: '全部收藏' },
             ...groups.map((name) => ({ value: name, text: name === 'default' ? '默认收藏夹' : name })),
           ]}
-          onchange={(choice) => (folder = choice)}
+          onchange={(choice) => {
+            folder = choice;
+            limit = INITIAL_BATCH;
+          }}
         />
       {/if}
       <div class="filter">
@@ -116,6 +158,7 @@
           class="input"
           type="search"
           bind:value={query}
+          oninput={() => (limit = INITIAL_BATCH)}
           placeholder="筛选作品、画师或 ID"
           aria-label="筛选作品"
         />
@@ -125,6 +168,7 @@
             aria-label="清除筛选"
             onclick={() => {
               query = '';
+              limit = INITIAL_BATCH;
               searchField?.focus();
             }}
           >
@@ -133,12 +177,25 @@
         {/if}
       </div>
     </search>
-    {#if list.length}<Gallery items={list} {history} personal folder={selected || undefined} priority />
+    {#if displayed.length}
+      <Gallery items={displayed} {history} personal folder={selected || undefined} priority />
+      {#if hasMore}
+        <div class="tail" bind:this={sentinel}>
+          <button
+            class="btn"
+            type="button"
+            onclick={() => (limit = Math.min(list.length, limit + NEXT_BATCH))}
+          >
+            加载更多
+          </button>
+        </div>
+      {/if}
     {:else if query}<Empty icon={NoResults} title="没有匹配的作品" message="尝试更短的关键词。">
         <button
           class="btn"
           onclick={() => {
             query = '';
+            limit = INITIAL_BATCH;
             searchField?.focus();
           }}
         >
@@ -146,7 +203,15 @@
         </button>
       </Empty>
     {:else}<Empty icon={Heart} title="这个收藏夹还没有作品">
-        <button class="btn" onclick={() => (folder = '')}>查看全部收藏</button>
+        <button
+          class="btn"
+          onclick={() => {
+            folder = '';
+            limit = INITIAL_BATCH;
+          }}
+        >
+          查看全部收藏
+        </button>
       </Empty>{/if}
   {/if}
 </div>
@@ -208,6 +273,12 @@
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
     gap: var(--gap);
+  }
+  .tail {
+    display: flex;
+    justify-content: center;
+    padding-top: 12px;
+    min-height: 52px;
   }
   @media (max-width: 680px) {
     .actions .btn {

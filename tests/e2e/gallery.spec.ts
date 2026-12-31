@@ -778,3 +778,56 @@ test('out-of-scope works are filtered from feeds and validated API responses hit
   expect(pages.filter((entry) => entry === 'illust/rank-1').length).toBe(before);
   expect(errors).toEqual([]);
 });
+
+test('mobile tab switches commit the target tab shell immediately and cache slow cover recommendations without stalling', async ({
+  page,
+}) => {
+  const { pages, errors } = await galleryPage(page);
+  let releaseRank!: () => void;
+  const holdRank = new Promise<void>((resolve) => (releaseRank = resolve));
+  let holdNextRank = true;
+  await page.route('**/v1/illust/rank?**', async (route) => {
+    if (holdNextRank) {
+      holdNextRank = false;
+      await holdRank;
+    }
+    await route.fallback();
+  });
+
+  const nav = page.getByRole('navigation', { name: '主导航' });
+  const rankTab = nav.getByRole('link', { name: '排行榜' });
+  await rankTab.click();
+  // Even while the first ranking request is still stalled, the tab switches immediately with a skeleton.
+  await expect(page.locator('h1')).toHaveText('排行榜');
+  await expect(rankTab).toHaveAttribute('aria-current', 'page');
+  await expect(page.locator('.feed-skeleton')).toBeVisible();
+  releaseRank();
+  await expect(page.locator('article')).toHaveCount(30);
+
+  let releaseRelated!: () => void;
+  const holdRelated = new Promise<void>((resolve) => (releaseRelated = resolve));
+  let holdNextRelated = true;
+  await page.route('**/v1/illust/related?**', async (route) => {
+    if (holdNextRelated) {
+      holdNextRelated = false;
+      await holdRelated;
+    }
+    await route.fallback();
+  });
+
+  await nav.getByRole('link', { name: '发现' }).click();
+  // Home commits immediately from cached day ranking while recommendations are still in flight.
+  await expect(page.locator('article')).toHaveCount(30);
+  await expect(page.locator('h1')).toContainText('湖上 101');
+  releaseRelated();
+  // Background recommendation finishes, upgrades the featured cover and warms apiCache.
+  await expect(page.locator('h1')).toContainText('湖上 401');
+  const relatedCalls = pages.filter((entry) => entry === 'illust/related-1').length;
+
+  await rankTab.click();
+  await expect(page.locator('h1')).toHaveText('排行榜');
+  await nav.getByRole('link', { name: '发现' }).click();
+  await expect(page.locator('h1')).toContainText('湖上 401');
+  expect(pages.filter((entry) => entry === 'illust/related-1').length).toBe(relatedCalls);
+  expect(errors).toEqual([]);
+});

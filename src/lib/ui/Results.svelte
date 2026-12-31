@@ -1,5 +1,6 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
+  import { navigating } from '$app/state';
   import Picker from './Picker.svelte';
   import Search from './Search.svelte';
   let {
@@ -8,14 +9,38 @@
     target = '',
   }: { keyword: string; artist?: boolean; target?: string } = $props();
   let slug = $derived(encodeURIComponent(keyword));
+  let pendingArtist = $derived.by(() => {
+    const pathname = navigating.to?.url.pathname;
+    if (pathname?.startsWith('/usearch/')) return true;
+    if (pathname?.startsWith('/search/')) return false;
+    return null;
+  });
 </script>
 
 <div class="mobile"><Search mobile /></div>
 <div class="heading">
   <h1>{keyword}</h1>
-  <nav class="seg" aria-label="搜索类别">
-    <a href={'/search/' + slug} aria-current={!artist ? 'page' : undefined}>作品</a>
-    <a href={'/usearch/' + slug} aria-current={artist ? 'page' : undefined}>画师</a>
+  <nav class="seg" aria-label="搜索类别" data-sveltekit-preload-code="viewport">
+    <a
+      href={'/search/' + slug}
+      class={{
+        pending: pendingArtist === false && artist,
+        leaving: pendingArtist === true && !artist,
+      }}
+      aria-current={!artist ? 'page' : undefined}
+    >
+      作品
+    </a>
+    <a
+      href={'/usearch/' + slug}
+      class={{
+        pending: pendingArtist === true && !artist,
+        leaving: pendingArtist === false && artist,
+      }}
+      aria-current={artist ? 'page' : undefined}
+    >
+      画师
+    </a>
   </nav>
 </div>
 {#if !artist}

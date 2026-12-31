@@ -872,3 +872,20 @@ test('back to top is reachable on collections and history', async ({ page }) => 
   await expect(page.locator('article')).toHaveCount(25);
   await backToTop(page);
 });
+
+test('large collections render progressively on tab switch while filtering the full library', async ({
+  page,
+}) => {
+  await legacy(page, 90);
+  await expect(page.getByText('91 件作品')).toBeVisible();
+  await expect(page.locator('article')).toHaveCount(36);
+  await page.getByLabel('筛选作品').fill('2089');
+  await expect(page.locator('article')).toHaveCount(1);
+  await expect(page.getByText('旧画集 2089', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '清除筛选' }).click();
+  await expect(page.locator('article')).toHaveCount(36);
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await expect(page.locator('article')).toHaveCount(84);
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await expect(page.locator('article')).toHaveCount(91);
+});

@@ -167,6 +167,9 @@ html.js img.fade:not(.loaded) {
 img.fade {
   transition: opacity 0.28s cubic-bezier(0.22, 1, 0.36, 1);
 }
+img.fade.instant {
+  transition: none !important;
+}
 p,
 h1,
 h2,
@@ -438,11 +441,14 @@ input[type='checkbox']:disabled {
   corner-shape: var(--button-shape);
   gap: 5px;
 }
-.seg > :is([aria-current='page'], [aria-pressed='true']) {
+.seg > :is([aria-current='page']:not(.leaving), [aria-pressed='true'], .pending) {
   background: var(--surface);
   color: var(--text);
   box-shadow: var(--control-shadow);
   font-weight: 600;
+}
+.seg > :active {
+  transform: scale(0.97);
 }
 .seg > :hover {
   color: var(--text);
@@ -475,6 +481,16 @@ input[type='checkbox']:disabled {
   margin: 0;
   border: 0;
 }
+.feed-skeleton {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(40%, 210px), 1fr));
+  gap: 16px 12px;
+}
+.card-skeleton {
+  aspect-ratio: 3 / 4;
+  border-radius: var(--a-radius-sm);
+  background: var(--soft);
+}
 .spin {
   animation: spin 1s linear infinite;
 }
@@ -500,6 +516,26 @@ html:active-view-transition-type(chrome) header.wrap {
   }
   html:active-view-transition-type(chrome) header.wrap nav {
     view-transition-name: site-nav;
+  }
+  ::view-transition-group(root) {
+    animation-duration: 0.13s;
+  }
+  ::view-transition-group(site-nav) {
+    animation-duration: 0.1s;
+  }
+  html:active-view-transition-type(forward)::view-transition-old(root),
+  html:active-view-transition-type(backward)::view-transition-old(root) {
+    animation-duration: 0.11s;
+  }
+  html:active-view-transition-type(forward)::view-transition-new(root),
+  html:active-view-transition-type(backward)::view-transition-new(root) {
+    animation-duration: 0.14s;
+  }
+  html:active-view-transition-type(filter)::view-transition-old(root) {
+    animation-duration: 0.09s;
+  }
+  html:active-view-transition-type(filter)::view-transition-new(root) {
+    animation-duration: 0.12s;
   }
 }
 ::view-transition-group(root) {

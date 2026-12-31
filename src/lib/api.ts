@@ -7,6 +7,7 @@ import { prepareFilter } from './client/safety';
 import {
   apiCacheKey,
   filterSuppressedPayload,
+  peekSwrApiCache,
   readApiCache,
   readSwrApiCache,
   suppressWork,
@@ -150,6 +151,26 @@ function runCoalesced<R extends Route>(
   });
   inFlight.set(key, pending as Promise<Result<Responses[Route]>>);
   return pending;
+}
+
+export function peekCall<R extends Route>(
+  initial: Site,
+  route: R,
+  params: Params,
+): Result<Responses[R]> | undefined {
+  if (!browser || route.includes('search')) return;
+  const site = live && live.expiresAt > Date.now() && live.revision >= initial.revision ? live : initial;
+  if (site.settings.maintenance) return { value: null, error: 'unavailable' };
+  if (!ready()) return;
+  const cached = peekSwrApiCache(route, params);
+  if (!cached) return;
+  const flightKey = site.revision + '\0' + preferences.api + '\0' + apiCacheKey(route, params);
+  if (cached.stale && navigator.onLine && !inFlight.has(flightKey)) {
+    void runCoalesced(flightKey, () =>
+      fetchFromNodes(globalThis.fetch, site, route, params, undefined, true),
+    ).catch(() => {});
+  }
+  return { value: cached.value, error: null };
 }
 
 export async function call<R extends Route>(

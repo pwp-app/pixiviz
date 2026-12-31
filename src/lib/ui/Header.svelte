@@ -20,6 +20,10 @@
     { href: '/collection', name: '收藏夹', icon: Heart },
     { href: '/history', name: '历史', icon: History },
   ];
+  const pendingTab = $derived.by(() => {
+    const target = navigating.to?.url.pathname;
+    return target && links.some((link) => link.href === target) ? target : null;
+  });
   let input: HTMLDivElement;
   let bell = $state<HTMLButtonElement>();
   const inboxId = $props.id();
@@ -46,9 +50,16 @@
       <span><img class="fade" src="/icons/android-chrome-192x192.png" alt="" width="40" height="40" /></span>
       <span class="wordmark">Pixiviz</span>
     </a>
-    <nav aria-label="主导航">
+    <nav aria-label="主导航" data-sveltekit-preload-code="eager">
       {#each links as link (link.href)}
-        <a href={link.href} aria-current={page.url.pathname === link.href ? 'page' : undefined}>
+        <a
+          href={link.href}
+          class={{
+            pending: pendingTab === link.href && page.url.pathname !== link.href,
+            leaving: !!pendingTab && pendingTab !== link.href && page.url.pathname === link.href,
+          }}
+          aria-current={page.url.pathname === link.href ? 'page' : undefined}
+        >
           <link.icon size={22} strokeWidth={1.9} />{link.name}
         </a>
       {/each}
@@ -189,16 +200,19 @@
     color: var(--muted);
     white-space: nowrap;
   }
-  nav a[aria-current],
+  nav a:active {
+    transform: scale(0.96);
+  }
+  nav a:is([aria-current]:not(.leaving), .pending),
   nav a:hover {
     color: var(--accent);
   }
-  nav a[aria-current] {
+  nav a:is([aria-current]:not(.leaving), .pending) {
     background: var(--tint);
     box-shadow: var(--edge-shadow);
   }
   @media (hover: hover) {
-    nav a:not([aria-current]):hover {
+    nav a:not([aria-current], .pending):hover {
       background: var(--soft);
     }
   }

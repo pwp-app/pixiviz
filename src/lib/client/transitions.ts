@@ -196,6 +196,16 @@ export function startPageTransition(
   });
   if (!plan) return;
 
+  // Native mobile tab bars switch views immediately without full-screen snapshot
+  // and slide latency; keep mobile view transitions for shared-artwork detail morphs.
+  if (
+    !plan.targetArtId &&
+    !plan.sourceArtId &&
+    (matchMedia('(max-width: 680px)').matches || document.getElementsByTagName('article').length > 72)
+  ) {
+    return;
+  }
+
   clearNamed();
   const token = (activeToken = Symbol('view-transition'));
   const triggerEvent = 'event' in navigation ? navigation.event : undefined;

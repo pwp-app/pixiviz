@@ -1,10 +1,10 @@
 <script lang="ts">
-  import Layers from '@lucide/svelte/icons/layers-2';
-  import Heart from '@lucide/svelte/icons/heart';
-  import Play from '@lucide/svelte/icons/play';
-  import X from '@lucide/svelte/icons/x';
+  import { browser } from '$app/env';
+  import { navigating } from '$app/state';
+  import { onMount } from 'svelte';
   import type { Tile } from '#lib/library.ts';
   import { proxyPaths } from '#core/images.ts';
+  import { isApiCacheActive } from '#lib/client/api-cache.ts';
   import { context } from '#lib/client/site.svelte.ts';
   import { nearbyPreviews } from '#lib/client/previews.svelte.ts';
   import { createPlacements, ratio } from '#lib/masonry.ts';
@@ -28,8 +28,24 @@
   } = $props();
   const app = context();
   const place = createPlacements();
+  const stageFirstFrame =
+    browser &&
+    isApiCacheActive() &&
+    window.innerWidth <= 680 &&
+    navigating.type !== 'popstate' &&
+    !location.pathname.startsWith('/pic/');
+  let frameCap = $state(stageFirstFrame ? 12 : Infinity);
+  if (stageFirstFrame) {
+    onMount(() => {
+      const frame = requestAnimationFrame(() => {
+        frameCap = Infinity;
+      });
+      return () => cancelAnimationFrame(frame);
+    });
+  }
   let displayed = $derived(personal || history ? items : items.filter((item) => !app.isBlocked(item.id)));
-  let layout = $derived(place(displayed));
+  let rendered = $derived(displayed.length > frameCap ? displayed.slice(0, frameCap) : displayed);
+  let layout = $derived(place(rendered));
   let savedIds = $derived(
     folder ? new Set(app.user.library.folders[folder]?.map((entry) => entry.id)) : app.user.ids,
   );
@@ -70,10 +86,10 @@
 
 <div class="gallery">
   <div class="grid">
-    {#each displayed as item, index (item.id)}
+    {#each rendered as item, index (item.id)}
       {const saved = $derived(savedIds.has(item.id))}
       {const defer = $derived(index >= 6 && !visible[item.id])}
-      <article style={layout[index]} data-preview={item.id} {@attach revealNearby}>
+      <article style={layout[index]} data-preview={item.id} {@attach index >= 6 ? revealNearby : undefined}>
         <div class="art" data-art-id={item.id} style:aspect-ratio={'1 / ' + ratio(item)}>
           <a
             class="preview"
@@ -93,10 +109,42 @@
             />
             {#if ranked && item.rank}<span class="rank" aria-hidden="true">{item.rank}</span>{/if}
             {#if item.type === 'ugoira'}<span class="badge" aria-hidden="true">
-                <Play size={12} fill="currentColor" /> 动图
+                <svg
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  fill="currentColor"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path
+                    d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z"
+                  />
+                </svg>
+                动图
               </span>
             {:else if item.page_count > 1}<span class="badge" aria-hidden="true">
-                <Layers size={13} />{item.page_count}
+                <svg
+                  width="13"
+                  height="13"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path
+                    d="M13 13.74a2 2 0 0 1-2 0L2.5 8.87a1 1 0 0 1 0-1.74L11 2.26a2 2 0 0 1 2 0l8.5 4.87a1 1 0 0 1 0 1.74z"
+                  />
+                  <path
+                    d="m20 14.285 1.5.845a1 1 0 0 1 0 1.74L13 21.74a2 2 0 0 1-2 0l-8.5-4.87a1 1 0 0 1 0-1.74l1.5-.845"
+                  />
+                </svg>{item.page_count}
               </span>{/if}
           </a>
           {#if history}<button
@@ -104,7 +152,20 @@
               aria-label={'移除 ' + item.title}
               onclick={() => forget(item.id)}
             >
-              <X size={17} />
+              <svg
+                width="17"
+                height="17"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M18 6 6 18" />
+                <path d="m6 6 12 12" />
+              </svg>
             </button>{/if}
         </div>
         <div class="info">
@@ -129,7 +190,21 @@
             aria-pressed={!!saved}
             onclick={() => app.user.toggle(item, folder)}
           >
-            <Heart size={19} strokeWidth={1.9} fill={saved ? 'currentColor' : 'none'} />
+            <svg
+              width="19"
+              height="19"
+              viewBox="0 0 24 24"
+              fill={saved ? 'currentColor' : 'none'}
+              stroke="currentColor"
+              stroke-width="1.9"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path
+                d="M2 9.5a5.5 5.5 0 0 1 9.591-3.676.56.56 0 0 0 .818 0A5.49 5.49 0 0 1 22 9.5c0 2.29-1.5 4-3 5.5l-5.492 5.313a2 2 0 0 1-3 .019L5 15c-1.5-1.5-3-3.2-3-5.5"
+              />
+            </svg>
           </button>
         </div>
       </article>
@@ -244,6 +319,7 @@
     width: 100%;
     height: 100%;
     overflow: hidden;
+    contain: layout style paint;
   }
   .preview :global(img) {
     transition:
@@ -367,6 +443,12 @@
       top: 6px;
       font-size: 11px;
       border-radius: 6px;
+      background: #141722cf;
+      backdrop-filter: none;
+    }
+    .remove {
+      background: #141722cf;
+      backdrop-filter: none;
     }
     .badge {
       right: 6px;

@@ -11,10 +11,26 @@ export function previewKey(src: string) {
 
 type Preview = { image?: WeakRef<HTMLImageElement>; hash?: string; expires: number };
 const previews = new Map<string, Preview>();
+const decodedUrls = new Set<string>();
 const listeners = new Map<string, Set<(image: HTMLImageElement) => void>>();
 const limit = 256;
+const decodedLimit = 512;
 const storageKey = 'pixiviz-blurhash';
 let restored = false;
+
+export function isDecodedUrl(url: string): boolean {
+  return !!url && decodedUrls.has(url);
+}
+
+export function rememberDecodedUrl(url: string): void {
+  if (!url) return;
+  decodedUrls.delete(url);
+  decodedUrls.add(url);
+  if (decodedUrls.size > decodedLimit) {
+    const oldest = decodedUrls.values().next().value;
+    if (oldest) decodedUrls.delete(oldest);
+  }
+}
 
 function restore() {
   if (restored) return;
