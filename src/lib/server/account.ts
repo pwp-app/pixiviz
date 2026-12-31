@@ -86,7 +86,7 @@ async function readLibrary(ctx: AccountContext, db: Database, env: LoginEnv) {
       )
       .bind(digest(ctx.token), timestamp())
       .first<Vault>());
-  if (user) return json({ ...user, receipt: receipt(env, user.id) });
+  if (user) return json({ ...user, receipt: receipt(env, user.id), serverTime: Date.now() });
   // An expired cookie alone must not cause the loss of offline edits.
   const id = receiptOwner(env, ctx.request.headers.get('x-pixiviz-receipt'));
   if (id && !(await db.prepare('SELECT 1 FROM accounts WHERE id=?').bind(id).first()))

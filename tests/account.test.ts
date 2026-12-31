@@ -6,7 +6,8 @@ import { accountApi, isAdmin } from '../src/lib/server/account';
 import { getAccount, configured, type LoginEnv } from '../src/lib/server/email';
 import { normalizeEmail } from '../src/lib/identity';
 import { decrypt, encrypt, encryptedLength, unsealKey } from '../src/lib/client/crypto';
-import { emptyLibrary, snapshot } from '../src/lib/library';
+import { Storage } from '../src/lib/client/vault';
+import { collected, emptyLibrary, snapshot } from '../src/lib/library';
 import { art, database, local } from './fixtures';
 
 function setup(t: TestContext) {
@@ -148,7 +149,9 @@ test('new device login recovers a per-user key, CAS prevents lost writes, logout
   const encrypted = await encrypt(key, id, 1, library);
   assert.equal(encryptedLength(library), encrypted.length);
   const before = await call('library');
-  assert.deepEqual(await before.json(), {
+  const { serverTime, ...initial } = await before.json();
+  assert.ok(Number.isSafeInteger(serverTime) && Math.abs(serverTime - Date.now()) < 5000);
+  assert.deepEqual(initial, {
     id,
     email,
     role: 'user',
@@ -192,6 +195,66 @@ test('new device login recovers a per-user key, CAS prevents lost writes, logout
   assert.equal((await call('logout')).status, 200);
   assert.equal(session(), '');
   assert.equal((await call('library', undefined, undefined, token)).status, 401);
+});
+
+test('two vaults rebase encrypted edits and only acknowledge the batch actually accepted', async (t) => {
+  const { call, sqlite, code, session } = setup(t);
+  const email = 'race@example.org';
+  const sessions = new Map<string, string>();
+  async function connect() {
+    sqlite.exec('UPDATE login_challenges SET created=0');
+    const { id, device, receipt } = await (await call('verify', await code(email), undefined, '')).json();
+    sessions.set(device, session());
+    const store = new Storage();
+    await store.update((state) => {
+      state.account = { id, device, email, receipt };
+    });
+    return { store, id, device };
+  }
+  const { store: a, id, device: first } = await connect();
+  const { store: b } = await connect();
+  let puts = 0;
+  t.mock.method(globalThis, 'fetch', async (path: string, init: RequestInit) => {
+    const body = init.body ? JSON.parse(String(init.body)) : undefined;
+    const action = path.split('/').at(-1)!;
+    const fromA = init.method === 'PUT' && body.device === first;
+    if (fromA && ++puts === 1) await b.exchange(id);
+    const response = await call(action, body, undefined, sessions.get(body?.device));
+    if (fromA && puts === 2) {
+      assert.equal(response.status, 200);
+      // Added after the second upload began, before its response arrives.
+      await a.change(id, { kind: 'forget', id: 1 });
+      await a.change(id, { kind: 'save', item: snapshot(art(5)), folder: '旅行' });
+    }
+    return response;
+  });
+  await a.change(id, { kind: 'view', item: snapshot(art(1)) });
+  await a.change(id, { kind: 'save', item: snapshot(art(2)), folder: 'default' });
+  await b.change(id, { kind: 'view', item: snapshot(art(3)) });
+  await b.change(id, { kind: 'save', item: snapshot(art(4)), folder: 'default' });
+  const { vault } = await a.exchange(id);
+  assert.equal(puts, 2);
+  assert.equal(vault.revision, 2);
+  assert.deepEqual(
+    vault.pending.map((op) => op.change.kind),
+    ['forget', 'save'],
+  );
+  assert.deepEqual(
+    vault.synced.history.map((item) => item.id),
+    [3],
+  );
+  assert.deepEqual(
+    collected(vault.synced)
+      .map((item) => item.id)
+      .sort(),
+    [2, 4, 5],
+  );
+  const sent = await a.exchange(id);
+  const read = await b.exchange(id);
+  assert.equal(sent.vault.pending.length, 0);
+  assert.equal(read.vault.revision, 3);
+  assert.deepEqual(read.vault.synced, sent.vault.synced);
+  assert.deepEqual(read.vault.synced, vault.synced);
 });
 
 test('clearing records and account deletion require independent proofs bound to the current device', async (t) => {

@@ -3,11 +3,23 @@ import type { EraseTarget } from '#lib/identity.ts';
 import type { AnnouncementCommand } from '#lib/directory.ts';
 import { blank, Storage, type Account, type EraseConfirmation } from './vault';
 import { explain } from './errors';
+import { prepareFilter } from './safety';
+
+function transient(error: unknown) {
+  return (
+    error instanceof TypeError ||
+    error instanceof SyntaxError ||
+    (error instanceof Error &&
+      (['TimeoutError', 'AbortError'].includes(error.name) ||
+        ['revision_conflict', 'sync_unavailable', 'timeout', 'rate_limited'].includes(error.message)))
+  );
+}
 
 export class UserLibrary {
   #storage = new Storage();
   #timer?: ReturnType<typeof setTimeout>;
   #busy?: Promise<void>;
+  #failures = 0;
   #adminDevice = $state('');
   #closed = false;
   #notify: (message: string) => void;
@@ -35,7 +47,7 @@ export class UserLibrary {
   }
   async #initialize() {
     try {
-      await this.#storage.connect(() => void this.refresh());
+      await Promise.all([prepareFilter(), this.#storage.connect(() => void this.refresh())]);
       try {
         this.data = await this.#storage.migrate();
       } catch {
@@ -54,7 +66,11 @@ export class UserLibrary {
   async refresh() {
     const previous = this.account?.id;
     this.data = await this.#storage.latest();
-    if (previous !== this.account?.id) this.issue = '';
+    if (previous !== this.account?.id || !this.pending) {
+      this.issue = '';
+      this.#failures = 0;
+      this.#cancelTimer();
+    }
   }
 
   async edit(change: Change) {
@@ -118,6 +134,7 @@ export class UserLibrary {
     if (!this.account) return;
     await this.#busy;
     this.data = await this.#storage.logout(this.account.id, discard);
+    this.#cancelTimer();
     this.issue = '';
   }
 
@@ -132,7 +149,7 @@ export class UserLibrary {
   }
   async erase(account: Account, target: EraseTarget, proof: EraseConfirmation) {
     if (!navigator.onLine) throw new Error('offline');
-    clearTimeout(this.#timer);
+    this.#cancelTimer();
     await this.#busy;
     const run = async () => {
       this.data = await this.#storage.erase(account, target, proof);
@@ -156,19 +173,28 @@ export class UserLibrary {
     }
   }
 
-  schedule() {
-    if (this.#closed || !this.account) return;
+  #cancelTimer() {
     clearTimeout(this.#timer);
-    this.#timer = setTimeout(() => void this.sync(), 1200);
+    this.#timer = undefined;
+  }
+  schedule(delay = 1200) {
+    // Keep the first deadline even while the reader keeps browsing.
+    if (this.#closed || !this.account || this.#timer || !navigator.onLine) return;
+    this.#timer = setTimeout(() => {
+      this.#timer = undefined;
+      void this.sync();
+    }, delay);
   }
   sync() {
     if (this.#busy) return this.#busy;
     const owner = this.account?.id;
     if (this.#closed || !owner || !navigator.onLine) return Promise.resolve();
+    this.#cancelTimer();
     this.syncing = true;
     this.issue = '';
     const run = async () => {
       const result = await this.#storage.exchange(owner);
+      this.#failures = 0;
       this.data = result.vault;
       this.#adminDevice = result.admin ? this.account?.device || '' : '';
       if (result.deleted) this.#notify('账号已注销，已移除此设备上的账号记录。');
@@ -176,6 +202,14 @@ export class UserLibrary {
     this.#busy = (navigator.locks ? navigator.locks.request('pixiviz-sync', run) : run())
       .catch((error) => {
         this.#adminDevice = '';
+        if (owner !== this.account?.id) return;
+        if (transient(error)) {
+          const delay = Math.min(30000, 1500 * 2 ** Math.min(5, this.#failures++));
+          this.schedule(delay * (1 + Math.random() * 0.25));
+          if (error instanceof Error && error.message === 'revision_conflict' && this.pending) return;
+          this.issue = '暂时无法同步，稍后会自动重试。';
+          return;
+        }
         this.issue = explain(error, '连接失败，稍后会重试同步。');
       })
       .finally(() => {
@@ -188,7 +222,7 @@ export class UserLibrary {
 
   close() {
     this.#closed = true;
-    clearTimeout(this.#timer);
+    this.#cancelTimer();
     this.#storage.close();
   }
 }

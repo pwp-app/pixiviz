@@ -258,7 +258,7 @@ export class AppState {
     if (!this.#boot.recovered || this.config.expiresAt <= Date.now()) void this.refresh();
     void this.#worker(signal);
     void this.checkNotices();
-    const wake = () => {
+    const wake = (event?: Event) => {
       if (document.visibilityState !== 'visible') return healthChecks?.stop();
       this.online = navigator.onLine;
       this.now = Date.now();
@@ -266,15 +266,19 @@ export class AppState {
       if (this.theme === 'auto') applyTheme(this.theme);
       if (this.now - this.#last > 60000 || this.config.expiresAt <= this.now) void this.refresh();
       else publish(this.config, this.choices);
-      if (this.online && this.user.ready && (this.user.pending || this.now - this.user.data.syncedAt > 60000))
+      if (
+        this.online &&
+        this.user.ready &&
+        (event || this.user.pending || this.now - this.user.data.syncedAt >= 60000)
+      )
         void this.user.sync();
     };
     const timer = setInterval(wake, 60000);
     window.addEventListener(
       'online',
-      () => {
+      (event) => {
         this.#last = this.#feedAt = 0;
-        wake();
+        wake(event);
       },
       { signal },
     );

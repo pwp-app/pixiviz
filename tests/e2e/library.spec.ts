@@ -211,9 +211,22 @@ test('simulated email sign-in, two devices and encrypted guest merge with offlin
   const cookies = await page.context().cookies();
   expect(cookies.some((c) => c.httpOnly && c.sameSite === 'Strict' && c.name === 'pixiviz-dev')).toBe(true);
   await page.goto('/history');
+  // Exhaust the fast retry loop, then lose the response to a successful
+  // write. Neither case should require a click or a duplicate upload.
+  let attempts = 0;
+  await page.route('**/account/library', async (route) => {
+    if (route.request().method() !== 'PUT') return route.continue();
+    if (++attempts <= 3) return route.fulfill({ status: 409, json: { error: 'revision_conflict' } });
+    const committed = await route.fetch();
+    expect(committed.status()).toBe(200);
+    return route.fulfill({ status: 503, json: { error: 'sync_unavailable' } });
+  });
   await page.getByRole('button', { name: '收藏 旧画集 1170', exact: true }).click();
   await expect(page.getByRole('button', { name: '取消收藏 旧画集 1170' })).toBeVisible();
-  await expect(page.getByRole('button', { name: '已同步' })).toBeVisible();
+  await expect(button(page, '已同步')).toBeVisible({ timeout: 20000 });
+  expect(attempts).toBe(4);
+  expect((await cloudState(page)).revision).toBe(state.revision + 1);
+  await page.unroute('**/account/library');
   const device = await browser.newContext({ baseURL, locale: 'zh-CN', serviceWorkers: 'block' });
   try {
     const other = await device.newPage();
@@ -224,13 +237,65 @@ test('simulated email sign-in, two devices and encrypted guest merge with offlin
     await new Promise((resolve) => setTimeout(resolve, Math.max(0, start + 62000 - Date.now())));
     await login(other, email, 'return');
     await expect(other.locator('article')).toHaveCount(2);
+    // Hold a real stale PUT until another session commits independent
+    // changes and re-saves the same work. The older remove must lose.
+    const blocked = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    await page.route('**/account/library', async (route) => {
+      if (route.request().method() === 'PUT') {
+        blocked.resolve();
+        await release.promise;
+      }
+      await route.continue();
+    });
+    await button(page, '取消收藏 旧画集 1170').click();
+    await blocked.promise;
     await other.getByRole('button', { name: '取消收藏 旧画集 1171' }).click();
     await expect(other.locator('article')).toHaveCount(1);
     await expect(other.getByRole('button', { name: '已同步' })).toBeVisible();
+    await other.goto('/history');
+    await button(other, '取消收藏 旧画集 1170').click();
+    await button(other, '收藏 旧画集 1170').click();
+    await expect(button(other, '取消收藏 旧画集 1170')).toBeVisible();
+    await expect(button(other, '已同步')).toBeVisible();
+    const stale = page.waitForResponse((r) => r.url().endsWith('/account/library') && r.status() === 409);
+    release.resolve();
+    await stale;
+    await expect(button(page, '取消收藏 旧画集 1170')).toBeVisible();
+    await expect(button(page, '已同步')).toBeVisible();
+    await page.unroute('**/account/library');
     await page.goto('/collection');
     await expect(page.locator('article')).toHaveCount(1);
     await expect(page.getByText('旧画集 1170', { exact: true })).toBeVisible();
+
+    // Revisit the same work on B after deleting it offline on A. Reconnect
+    // without navigating or clicking sync and inspect the actual history.
+    async function visit(reader: Page) {
+      // The D1 detail is synthetic. A real image denial would withdraw the
+      // fixture before the second device could visit it.
+      await reader.route('**/image/**', (route) => route.fulfill({ path: 'static/favicon.png' }));
+      const upload = reader.waitForResponse(
+        (r) => r.url().endsWith('/account/library') && r.request().method() === 'PUT',
+      );
+      await reader.goto('/pic/41000', { waitUntil: 'domcontentloaded' });
+      await expect(reader.getByRole('heading', { name: '湖上 41000' })).toBeVisible();
+      expect((await upload).status()).toBe(200);
+    }
+    await visit(page);
     await page.goto('/history');
+    const removeView = button(page, '移除 湖上 41000');
+    await expect(removeView).toBeVisible();
+    await expect(button(page, '已同步')).toBeVisible();
+    await page.context().setOffline(true);
+    await removeView.click();
+    await expect(removeView).toHaveCount(0);
+    await visit(other);
+    await page.context().setOffline(false);
+    await expect(removeView).toBeVisible();
+    await expect(button(page, '已同步')).toBeVisible();
+    await other.goto('/collection');
+    await expect(other.locator('article')).toHaveCount(1);
+    await expect(button(other, '已同步')).toBeVisible();
     await expect(button(page, '取消收藏 旧画集 1170')).toBeVisible();
     await page.context().setOffline(true);
     await expect(page.getByText(/当前离线，已保存/)).toBeVisible();
