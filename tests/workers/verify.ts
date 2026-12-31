@@ -778,10 +778,48 @@ test('JinDan mirrors only valid snapshots and immutable code in local workerd', 
     assert.equal(result.headers.get('access-control-allow-origin'), '*');
     assert.equal(await result.text(), 'test');
   }
-  for (const path of ['secret.js', '_app/immutable/entry/start.test.js.map', 'account/library']) {
+  for (const path of [
+    'secret.js',
+    'immutable.json',
+    '_app/immutable/entry/start.test.js.map',
+    'account/library',
+  ]) {
     await bucket.put(path, 'private');
     assert.equal((await get('/' + path)).status, 404);
   }
+  const activeJs = '_app/immutable/entry/active.release.js';
+  const obsoleteJs = '_app/immutable/entry/obsolete.release.js';
+  await bucket.put(activeJs, 'export default 1;');
+  await bucket.put(obsoleteJs, 'export default 0;');
+  // Without a valid immutable.json manifest, scheduled runs must never delete assets.
+  assert.equal(
+    (await worker.scheduled({ scheduledTime: new Date(Date.now() + 30 * 86_400_000) })).outcome,
+    'ok',
+  );
+  assert.equal((await get('/' + obsoleteJs)).status, 200);
+  await bucket.put(
+    'immutable.json',
+    JSON.stringify({ version: 'test-v2', uploadedAt: Date.now(), files: [activeJs] }),
+  );
+  assert.equal((await get('/immutable.json')).status, 404);
+  // Within the 7-day SW upgrade grace period, superseded files stay available.
+  assert.equal(
+    (await worker.scheduled({ scheduledTime: new Date(Date.now() + 2 * 86_400_000) })).outcome,
+    'ok',
+  );
+  assert.equal((await get('/' + activeJs)).status, 200);
+  assert.equal((await get('/' + obsoleteJs)).status, 200);
+  // Past the retention window, superseded _app/immutable/ files are garbage-collected
+  // while active files and directory.json remain intact.
+  assert.equal(
+    (await worker.scheduled({ scheduledTime: new Date(Date.now() + 8 * 86_400_000) })).outcome,
+    'ok',
+  );
+  assert.equal((await get('/' + activeJs)).status, 200);
+  assert.equal((await get('/' + obsoleteJs)).status, 404);
+  assert.equal((await get('/_app/immutable/entry/start.test.js')).status, 404);
+  assert.equal((await get('/_app/immutable/entry/start.test.css')).status, 404);
+  assert.equal((await get('/jdc')).status, 200);
   for (const ua of ['Go-http-client/1.1', 'python-requests/2.32.0', 'Java/21', 'sqlmap/1.8']) {
     assert.equal(
       (await runtime.dispatchFetch(origin + '/jdc', { headers: { 'user-agent': ua } })).status,

@@ -166,7 +166,7 @@ npm run build:wrangler
 node scripts/mirror-assets.mjs pixiviz-jindan --remote
 ```
 
-定时任务每小时从主站拉取有效的公开目录。第一次启用和切换版本时，可先用下方命令立即上传相同版本的 `directory.json`，把示例桶名替换成实际桶名。同步失败或收到更低版本会保留旧对象，过期后镜像返回 503。镜像只接受公开的 `GET /jdc` 和 `GET /_app/immutable/` 下的 JS、CSS。验证跨域请求时使用无 Cookie、无 Referer 的请求，确认不会收到交互式验证页面。
+定时任务每小时从主站拉取有效的公开目录。第一次启用和切换版本时，可先用下方命令立即上传相同版本的 `directory.json`，把示例桶名替换成实际桶名。同步失败或收到更低版本会保留旧对象，过期后镜像返回 503。镜像只接受公开的 `GET /jdc` 和 `GET /_app/immutable/` 下的 JS、CSS。`mirror-assets.mjs` 会在上传完当前构建资源后写入私有的 `immutable.json` 清单；当主站正常在线时，镜像定时任务会自动保留当前清单中的全部活跃文件，并清理已被新版本取代且超过 7 天的旧版 `_app/immutable/` 产物（需立即清理上一版清单中的旧产物时可追加 `--prune`）。验证跨域请求时使用无 Cookie、无 Referer 的请求，确认不会收到交互式验证页面。
 
 将主镜像来源写入 `PIXIVIZ_JINDAN_MIRRORS`，可另设一个 `PIXIVIZ_JINDAN_RECOVERY_MIRROR`，仅在 SW 恢复时加入目录查询。常规镜像最多 7 个，使用恢复专用地址时为它留一个名额。在 [D1 目录](migration.md#发布站点配置) 的 `services.assets` 中按顺序填写主备来源。部署前核对两个镜像的版本、文件和跨域响应，发布主站时直接使用上一步的构建产物。
 

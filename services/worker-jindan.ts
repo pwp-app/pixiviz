@@ -5,12 +5,51 @@ import { decodeSettings } from '#lib/directory.ts';
 
 type Env = { DIRECTORIES: R2Bucket; SITE_ORIGIN: string };
 const key = 'directory.json';
+const manifestKey = 'immutable.json';
+const assetPrefix = '_app/immutable/';
 const asset = /^\/_app\/immutable\/(?:[a-zA-Z0-9_-]+\/)+[a-zA-Z0-9_.-]+\.(?:js|css)$/;
+const assetRetentionMs = 7 * 86_400_000;
+const maxManifestBytes = 262144;
 const headers = {
   'access-control-allow-origin': '*',
   'x-content-type-options': 'nosniff',
   'cache-control': 'no-store',
 };
+
+async function activeImmutableSet(bucket: R2Bucket): Promise<Set<string> | undefined> {
+  const object = await bucket.get(manifestKey);
+  if (!object || object.size > maxManifestBytes) return;
+  const data = await object.json<unknown>().catch(() => undefined);
+  if (!isRecord(data) || !Array.isArray(data.files) || !data.files.length) return;
+  const active = new Set<string>();
+  for (const item of data.files) {
+    if (typeof item !== 'string' || !asset.test('/' + item)) return;
+    active.add(item);
+  }
+  return active;
+}
+
+// Keep every file belonging to the active release indefinitely, regardless of
+// how long ago it was deployed; only delete superseded _app/immutable/ files
+// once they have aged past the 7-day Service Worker upgrade grace window.
+async function pruneAssets(env: Env, now: number) {
+  const active = await activeImmutableSet(env.DIRECTORIES);
+  if (!active?.size) return;
+  const expired: string[] = [];
+  let cursor: string | undefined;
+  for (let page = 0; page < 20; page++) {
+    const listed = await env.DIRECTORIES.list({ prefix: assetPrefix, limit: 1000, cursor });
+    for (const item of listed.objects) {
+      if (active.has(item.key)) continue;
+      if (now - item.uploaded.getTime() >= assetRetentionMs) expired.push(item.key);
+    }
+    if (!listed.truncated) break;
+    cursor = listed.cursor;
+  }
+  for (let i = 0; i < expired.length; i += 1000) {
+    await env.DIRECTORIES.delete(expired.slice(i, i + 1000));
+  }
+}
 
 async function read(object: R2ObjectBody | null) {
   if (!object || object.size > 65536) return;
@@ -59,9 +98,11 @@ export default {
     return new Response(null, { status: 404, headers });
   },
 
-  async scheduled(_event: unknown, env: Env) {
+  async scheduled(event: unknown, env: Env) {
     const snapshot = await env.DIRECTORIES.get(key);
-    const previous = await read(snapshot).catch(() => undefined);
+    const previous = await read(snapshot)
+      .then((raw) => (raw ? parseDirectory(raw, 'pixiviz', decodeSettings) : undefined))
+      .catch(() => undefined);
     const { directory } = await discover({
       origin: origins([env.SITE_ORIGIN])[0],
       endpoints: ['/jdc'],
@@ -77,17 +118,24 @@ export default {
     ) {
       throw new Error('Refusing obsolete directory');
     }
-    if (
+    const unchanged =
       directory.revision === previous?.revision &&
       typeof previous.expiresAt === 'number' &&
-      directory.expiresAt <= previous.expiresAt
-    )
-      return;
-    const body = JSON.stringify({ code: 0, data: directory });
-    if (new TextEncoder().encode(body).length > 65536) throw new Error('Directory too large');
-    await env.DIRECTORIES.put(key, body, {
-      httpMetadata: { contentType: 'application/json' },
-      onlyIf: snapshot ? { etagMatches: snapshot.etag } : { etagDoesNotMatch: '*' },
+      directory.expiresAt <= previous.expiresAt;
+    if (!unchanged) {
+      const body = JSON.stringify({ code: 0, data: directory });
+      if (new TextEncoder().encode(body).length > 65536) throw new Error('Directory too large');
+      await env.DIRECTORIES.put(key, body, {
+        httpMetadata: { contentType: 'application/json' },
+        onlyIf: snapshot ? { etagMatches: snapshot.etag } : { etagDoesNotMatch: '*' },
+      });
+    }
+    const scheduledAt =
+      isRecord(event) && typeof event.scheduledTime === 'number' && Number.isFinite(event.scheduledTime)
+        ? Math.max(Date.now(), event.scheduledTime)
+        : Date.now();
+    await pruneAssets(env, scheduledAt).catch((error) => {
+      console.warn('JinDan immutable asset prune failed', error);
     });
   },
 };
