@@ -57,12 +57,12 @@ jobs:
           docker compose config --quiet
           docker compose build
           docker compose up -d --wait --wait-timeout 90
-          docker compose exec -T api wget -qO- http://127.0.0.1:8080/v1/ping
-          docker compose exec -T image wget -qO- http://127.0.0.1:8080/image/health
+          docker compose exec -T api wget -U Pixiviz-Health/1.0 -qO- http://127.0.0.1:8080/v1/ping
+          docker compose exec -T image wget -U Pixiviz-Health/1.0 -qO- http://127.0.0.1:8080/image/health
           docker compose exec -T image node --input-type=module -e "if ((await fetch('http://api:8081/withdrawn/1')).status !== 204) process.exit(1)"
           docker compose exec -T https cat /data/caddy/pki/authorities/local/root.crt > "$RUNNER_TEMP/localhost.crt"
           endpoint=$(docker compose port https 443)
-          curl --fail-early --fail --cacert "$RUNNER_TEMP/localhost.crt" --connect-to "localhost:443:$endpoint" \
+          curl --user-agent Pixiviz-Health/1.0 --fail-early --fail --cacert "$RUNNER_TEMP/localhost.crt" --connect-to "localhost:443:$endpoint" \
             https://localhost/v1/ping https://localhost/image/health
       - if: always()
         run: docker compose down --volumes

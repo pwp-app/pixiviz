@@ -19,7 +19,7 @@ RUN npm install --ignore-scripts --no-save --no-audit --no-fund sharp@0.35.5 \
     && node --input-type=module -e "import sharp from 'sharp'; if (!sharp.versions.webp || !sharp.versions.aom) process.exit(1)"
 COPY --from=build /build/dist/image-proxy.mjs /app/server.mjs
 USER node
-HEALTHCHECK --interval=30s --timeout=5s CMD wget -q -O /dev/null http://127.0.0.1:8080/image/health || exit 1
+HEALTHCHECK --interval=30s --timeout=5s CMD wget -U Pixiviz-Health/1.0 -q -O /dev/null http://127.0.0.1:8080/image/health || exit 1
 CMD ["node", "server.mjs"]
 
 FROM base AS api
@@ -27,5 +27,5 @@ ENV DATA_DIR=/data
 RUN mkdir /data && chown node:node /data
 COPY --from=build /build/dist/api.mjs /app/server.mjs
 USER node
-HEALTHCHECK --interval=30s --timeout=5s CMD wget -q -O /dev/null http://127.0.0.1:8080/v1/ping || exit 1
+HEALTHCHECK --interval=30s --timeout=5s CMD wget -U Pixiviz-Health/1.0 -q -O /dev/null http://127.0.0.1:8080/v1/ping || exit 1
 CMD ["node", "server.mjs"]
