@@ -92,44 +92,20 @@ pwa(
   },
 );
 
-pwa(
-  'upgrading coalesces eligible old entries without refreshing their age or fetching them again',
-  async ({ page, origin, context }) => {
-    // Keep the previous document open through activation. Ephemeral WebKit
-    // contexts can discard the cache when the last same-origin page unloads.
-    const previous = await context.newPage();
-    await previous.goto('/favicon.png');
-    const savedAt = String(Date.now() - 3600000);
-    await previous.evaluate(
-      async ({ thumbnail, policyHash, savedAt }) => {
-        const cache = await caches.open('pixiviz-v2-thumbs-v2-' + policyHash);
-        const bytes = await (await fetch('/icons/android-chrome-192x192.png')).arrayBuffer();
-        const put = (url: string, time: string) =>
-          cache.put(
-            url,
-            new Response(bytes, {
-              headers: {
-                'content-type': 'image/png',
-                'content-length': String(bytes.byteLength),
-                'x-saved-at': time,
-              },
-            }),
-          );
-        await put('https://node-a.invalid' + thumbnail + '.webp?format=webp', String(Number(savedAt) - 5000));
-        await put('https://node-b.invalid' + thumbnail + '.jpg?format=source', savedAt);
-        await put(thumbnail.replace('img-master', 'img-original') + '.png?format=source', savedAt);
-        await put(thumbnail.replace('_p0', '_p1') + '.jpg?format=avif', '1');
-      },
-      { thumbnail, policyHash, savedAt },
-    );
-    await start(page);
-    await previous.close();
-    const items = await entries(page);
-    expect(items).toHaveLength(1);
-    expect(
-      await page.evaluate(async (key) => (await caches.match(key))?.headers.get('x-saved-at'), items[0].key),
-    ).toBe(savedAt);
-    expect(await load(page, thumbnail + '.avif')).toEqual([192]);
-    expect(origin.imageRequests).toHaveLength(0);
-  },
-);
+pwa('retired previews are discarded and fetched afresh from the network', async ({ page, origin }) => {
+  await page.goto('/favicon.png');
+  await page.evaluate(
+    async ({ thumbnail, policyHash }) => {
+      const cache = await caches.open('pixiviz-v2-thumbs-v2-' + policyHash);
+      const icon = await fetch('/icons/android-chrome-512x512.png');
+      const response = new Response(await icon.arrayBuffer(), { headers: icon.headers });
+      response.headers.set('x-saved-at', String(Date.now()));
+      await cache.put(thumbnail + '.png', response);
+    },
+    { thumbnail, policyHash },
+  );
+  await start(page);
+  await expect.poll(() => entries(page)).toEqual([]);
+  expect(await load(page, thumbnail + '.png')).toEqual([192]);
+  expect(origin.imageRequests).toHaveLength(1);
+});

@@ -681,7 +681,13 @@ pwa(
       );
       return entries.flat().map((r) => new URL(r.url).pathname);
     });
-    expect(paths).toContain('/history');
+    expect(paths).toContain('/shell');
+    for (const path of ['/', '/history', '/collection', '/about', '/privacy', '/tos', '/offline']) {
+      expect(paths).not.toContain(path);
+    }
+    const shell = await page.evaluate(async () => (await caches.match('/shell'))?.text());
+    expect(shell).toBeTruthy();
+    expect(shell).not.toMatch(/data-sveltekit-fetched|node_ids|<main/);
     // Rust moderation now travels in the cached JS chunk. Offline access
     // below must still validate records without a separate Wasm request.
     expect(paths.some((p) => p.endsWith('.wasm'))).toBe(false);

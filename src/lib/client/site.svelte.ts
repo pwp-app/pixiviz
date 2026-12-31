@@ -1,5 +1,5 @@
 import { getContext, setContext } from 'svelte';
-import { dev } from '$app/env';
+import { dev, version } from '$app/env';
 import { discover } from '#jindan';
 import { decodeSettings, publicDirectory, type Boot, type Site, type Notice } from '#lib/directory.ts';
 import { automatic, nodes, publish, type Service } from '#lib/api.ts';
@@ -64,7 +64,6 @@ export class AppState {
   online = $state(true);
   installed = $state(false);
   installEvent = $state.raw<InstallEvent>();
-  update = $state.raw<ServiceWorker>();
   read = $state<string[]>([]);
   notices = $derived.by(() => {
     const seen = new Set<string>();
@@ -190,58 +189,46 @@ export class AppState {
     }
   }
 
-  async #worker(signal: AbortSignal) {
+  #worker(signal: AbortSignal) {
     if (dev || !('serviceWorker' in navigator)) return;
-    try {
-      const registration = await navigator.serviceWorker.register('/service-worker.js', {
-        type: 'module',
-        updateViaCache: 'none',
-      });
-      if (signal.aborted) return;
-      // A registration shared with another tab may have started installing
-      // before register() resolved. Observe both current and future updates.
-      const watched = new WeakSet<ServiceWorker>();
-      const watch = (worker: ServiceWorker | null) => {
-        if (!worker || watched.has(worker)) return;
-        watched.add(worker);
-        const changed = () => {
-          if (worker.state === 'installed' && navigator.serviceWorker.controller) this.update = worker;
-          else if (this.update === worker) this.update = undefined;
-        };
-        worker.addEventListener('statechange', changed, { signal });
-        changed();
-      };
-      registration.addEventListener('updatefound', () => watch(registration.installing), { signal });
-      watch(registration.waiting);
-      watch(registration.installing);
-      // Only the tab whose reader accepted the prompt should reload.
-      navigator.serviceWorker.addEventListener(
-        'controllerchange',
-        () => {
-          if (this.update && this.update !== registration.waiting) this.update = undefined;
-        },
-        { signal },
-      );
-    } catch {
-      /* no offline mode if service workers are unavailable */
-    }
-  }
-  activate() {
-    const worker = this.update;
-    if (worker?.state !== 'installed' || this.downloads.running) return;
-    this.update = undefined;
-    // controllerchange may fire during activation, before the new worker
-    // has finished claiming clients and retiring old caches (notably WebKit).
-    const signal = this.#abort?.signal;
-    const reload = () => {
-      if (worker.state !== 'activated' || navigator.serviceWorker.controller !== worker) return;
-      worker.removeEventListener('statechange', reload);
-      navigator.serviceWorker.removeEventListener('controllerchange', reload);
-      location.reload();
+    const workers = navigator.serviceWorker;
+    workers.addEventListener(
+      'message',
+      (event) => {
+        if (event.data?.type !== 'pixiviz:activated' || event.origin !== location.origin) return;
+        event.ports[0]?.postMessage(true);
+        // A network-first navigation can already have this release. Reload
+        // only stale documents, preserving the current SPA route and hash.
+        if (event.data.version !== version) location.reload();
+      },
+      { signal },
+    );
+    let registration: ServiceWorkerRegistration | undefined;
+    let checking = false;
+    let last = 0;
+    const check = async () => {
+      if (checking || !navigator.onLine || Date.now() - last < 300000) return;
+      last = Date.now();
+      checking = true;
+      try {
+        const controlled = !!workers.controller;
+        if (!registration) {
+          registration = await workers.register('/service-worker.js', {
+            type: 'module',
+            updateViaCache: 'none',
+          });
+        }
+        if (controlled && !registration.installing && !signal.aborted) {
+          await registration.update();
+        }
+      } catch {
+        // Retry on a later foreground check after a transient outage.
+      } finally {
+        checking = false;
+      }
     };
-    navigator.serviceWorker.addEventListener('controllerchange', reload, { signal });
-    worker.addEventListener('statechange', reload, { signal });
-    worker.postMessage('activate');
+    void check();
+    return check;
   }
   mount() {
     this.#abort = new AbortController();
@@ -256,12 +243,13 @@ export class AppState {
       matchMedia('(display-mode: standalone)').matches ||
       !!(navigator as Navigator & { standalone?: boolean }).standalone;
     if (!this.#boot.recovered || this.config.expiresAt <= Date.now()) void this.refresh();
-    void this.#worker(signal);
+    const checkWorker = this.#worker(signal);
     void this.checkNotices();
     const wake = (event?: Event) => {
       if (document.visibilityState !== 'visible') return healthChecks?.stop();
       this.online = navigator.onLine;
       this.now = Date.now();
+      void checkWorker?.();
       void this.checkNotices();
       if (this.theme === 'auto') applyTheme(this.theme);
       if (this.now - this.#last > 60000 || this.config.expiresAt <= this.now) void this.refresh();

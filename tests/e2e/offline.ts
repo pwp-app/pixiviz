@@ -52,7 +52,21 @@ export const pwa = test.extend<{ origin: Origin; disconnect: () => Promise<void>
       }
       if (legacy && req.url === '/service-worker.js') {
         res.writeHead(200, { 'Content-Type': 'application/javascript', 'Cache-Control': 'no-store' });
-        res.end("self.addEventListener('activate', event => event.waitUntil(self.clients.claim()))");
+        res.end(`
+          const name = 'pixiviz-precache-v2-' + self.registration.scope;
+          self.addEventListener('install', (event) => event.waitUntil((async () => {
+            const cache = await caches.open(name);
+            await cache.put('/index.html', new Response('<title>Legacy</title>', {
+              headers: { 'content-type': 'text/html' }
+            }));
+            const files = await caches.open('static-files');
+            await files.put('/js/app.js', new Response('legacy'));
+          })()));
+          self.addEventListener('activate', event => event.waitUntil(self.clients.claim()));
+          self.addEventListener('fetch', event => {
+            if (event.request.mode === 'navigate') event.respondWith(caches.match('/index.html'));
+          });
+        `);
         return;
       }
       const proxy = request(

@@ -255,44 +255,46 @@ pwa(
 );
 
 pwa(
-  'upgrade a classic installation on the same URL only after accepting the prompt',
+  'a classic worker with cached HTML is replaced and its open pages reload without a prompt',
   async ({ page, context, origin, disconnect }) => {
     origin.legacyWorker(true);
-    const installed = await context.newPage();
-    await installed.goto('/favicon.png');
-    await installed.evaluate(async () => {
-      await navigator.serviceWorker.register('/service-worker.js', { updateViaCache: 'none' });
+    await page.goto('/favicon.png');
+    await page.evaluate(async () => {
+      localStorage.setItem('pixland-storage', 'keep');
+      await navigator.serviceWorker.register('/service-worker.js');
       await navigator.serviceWorker.ready;
     });
-    await installed.waitForFunction(() => !!navigator.serviceWorker.controller);
+    await page.waitForFunction(() => !!navigator.serviceWorker.controller);
+    const other = await context.newPage();
+    await page.goto('/history?keep=1');
+    await other.goto('/collection');
+    for (const tab of [page, other]) await expect(tab).toHaveTitle('Legacy');
     origin.legacyWorker(false);
-    await page.goto('/collection');
-    const update = page.getByRole('button', { name: '刷新更新' });
-    await expect(update).toBeVisible();
-    await expect(page.getByText('还没有收藏作品')).toBeVisible();
-    const state = () =>
-      page.evaluate(async () => {
-        const registration = await navigator.serviceWorker.getRegistration();
-        return [registration?.active?.state, registration?.waiting?.state || 'none'];
-      });
-    await expect.poll(state).toEqual(['activated', 'installed']);
-    // Another tab must retire the prompt but keep an unfinished form when
-    // this tab accepts the update.
-    await installed.goto('/history');
-    const backgroundPrompt = installed.getByText('刷新更新', { exact: true });
-    await expect(backgroundPrompt).toBeVisible();
-    await installed.getByRole('button', { name: '登录', exact: true }).click();
-    await installed.getByLabel('邮箱地址').fill('pending@example.org');
-    const reloaded = page.waitForEvent('load');
-    await update.click();
-    await reloaded;
-    await expect.poll(state).toEqual(['activated', 'none']);
-    await expect(update).toHaveCount(0);
-    await expect(backgroundPrompt).toHaveCount(0, { timeout: 3000 });
-    await expect(installed.getByLabel('邮箱地址')).toHaveValue('pending@example.org');
-    await installed.close();
+    // Simulate a browser update check. Neither cached document runs any JS.
+    await page.evaluate(async () => {
+      const registration = await navigator.serviceWorker.ready;
+      await registration.update();
+    });
+    await expect(page.getByText('还没有浏览记录')).toBeVisible();
+    await expect(page).toHaveURL('/history?keep=1');
+    await expect(other.getByText('还没有收藏作品')).toBeVisible();
+    await expect(other.getByText('刷新更新')).toHaveCount(0);
+    await expect
+      .poll(() =>
+        page.evaluate(async () => {
+          const registration = await navigator.serviceWorker.ready;
+          return {
+            active: registration.active?.state,
+            waiting: !!registration.waiting,
+            legacy: (await caches.keys()).filter((key) => key.includes('precache') || key === 'static-files'),
+            saved: localStorage.getItem('pixland-storage'),
+          };
+        }),
+      )
+      .toEqual({ active: 'activated', waiting: false, legacy: [], saved: 'keep' });
+    await other.close();
     await disconnect();
-    await page.goto('/history');
+    await page.reload();
     await expect(page.getByText('还没有浏览记录')).toBeVisible();
   },
 );

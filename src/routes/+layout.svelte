@@ -63,7 +63,7 @@
   {/if}
 </svelte:head>
 {#if !focused || app.settings.maintenance}<Header />{/if}
-{#if app.update || !app.online || (alternate && !dismissed)}
+{#if !app.online || (alternate && !dismissed)}
   <aside class="banner" aria-label="站点状态">
     {#if alternate && !dismissed}
       <span>站点已迁移。换域名前请同步或导出本机记录。</span>
@@ -71,10 +71,6 @@
       <a class="link" href={alternate} rel="noreferrer">访问 {new URL(alternate).hostname}</a>
       <button class="text" onclick={() => (dismissed = true)}>稍后</button>
     {:else if !app.online}当前离线，已保存的收藏和历史仍可查看。
-    {:else if app.update}
-      新版本已就绪。<button class="link" disabled={!!app.downloads.running} onclick={() => app.activate()}>
-        刷新更新
-      </button>
     {/if}
   </aside>
 {/if}

@@ -10,12 +10,12 @@ function resume(content: string): PageBoot {
   // The worker cannot see JinDan v2's localStorage. Apply its revision
   // floor before any page load contacts a node, without a second /jdc race.
   const key = 'jindan:2:pixiviz:' + JSON.stringify([location.origin, boot.endpoints]);
-  boot.recovered = 'network';
+  boot.recovered ??= 'network';
   try {
     const cached = get(key);
     if (cached) {
       const site = parseDirectory(JSON.parse(cached), 'pixiviz', decodeSettings);
-      if (site.revision > boot.directory.revision) {
+      if (site.revision > boot.directory.revision || boot.directory.expiresAt <= Date.now()) {
         boot.directory = site;
         boot.recovered = 'cache';
       }

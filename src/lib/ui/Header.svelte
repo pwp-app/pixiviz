@@ -11,6 +11,7 @@
   import Bell from '@lucide/svelte/icons/bell';
   import User from '@lucide/svelte/icons/user-round';
   import { context } from '#lib/client/site.svelte.ts';
+  import NewYear from './NewYear.svelte';
   import Search from './Search.svelte';
 
   const app = context();
@@ -49,6 +50,7 @@
     <a href="/" aria-label="Pixiviz 首页" class="logo">
       <span><img class="fade" src="/icons/android-chrome-192x192.png" alt="" width="40" height="40" /></span>
       <span class="wordmark">Pixiviz</span>
+      <NewYear />
     </a>
     <nav aria-label="主导航" data-sveltekit-preload-code="eager">
       {#each links as link (link.href)}
@@ -160,6 +162,7 @@
     gap: clamp(21px, 2.65vw, 48px);
   }
   .logo {
+    position: relative;
     display: flex;
     align-items: center;
     gap: 9px;
@@ -327,6 +330,11 @@
     }
     .compact {
       display: flex;
+    }
+  }
+  @media (680px < width <= 720px) {
+    .bar:has(.notice) nav a {
+      padding-inline: 8px;
     }
   }
   @media (max-width: 680px) {

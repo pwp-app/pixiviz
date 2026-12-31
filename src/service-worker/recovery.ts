@@ -3,7 +3,7 @@ import { self } from '$app/service-worker';
 import { discover } from '#jindan';
 import integrity from 'virtual:pixiviz-integrity';
 import { readBytes } from '../../core/image/format';
-import { decodeSettings, type Boot, type ShellInfo } from '../lib/directory';
+import { decodeSettings, publicDirectory, type Boot, type ShellInfo } from '../lib/directory';
 
 export const recoveryPath = '/shell';
 
@@ -73,23 +73,47 @@ export async function repairLocal(cache: Cache, missing: string[]) {
 
 // Decide on the document before the browser can preload or execute any SSR
 // modules. The cached template is anonymous and belongs to this worker build.
-export async function recover(cache: Cache, missing: string[]) {
-  const template = await cache.match(recoveryPath);
+export async function recover(cache: Cache, missing: string[], mode: 'local' | 'ssr-error' | 'public') {
+  const template = await cache.match(recoveryPath, { ignoreVary: true });
   const meta = template?.headers.get('x-pixiviz-shell');
   if (!template || !meta || template.headers.get('x-pixiviz-build') !== version) return;
   const info: ShellInfo = JSON.parse(meta);
-  const { directory } = await discover({
+  const local = () => {
+    // Local routes can start immediately even when every directory is down.
+    // The expired placeholder lets the window restore its own valid settings.
+    return renderShell(template, {
+      directory: publicDirectory({}, 0, 0),
+      endpoints: info.endpoints,
+      mail: info.mail,
+      recovered: 'cache',
+    });
+  };
+  if (mode === 'local' && !missing.length) return local();
+  const result = await discover({
     app: 'pixiviz',
     origin: self.location.origin,
     // Keep the normal endpoint list (and its revision cache key) unchanged.
     endpoints: info.recoveryEndpoint ? [...info.endpoints, info.recoveryEndpoint] : info.endpoints,
     decode: decodeSettings,
     timeout: 2500,
-  });
+  }).catch(() => undefined);
+  if (!result) {
+    // The server can still serve /v1 even when both SSR and /jdc fail.
+    // Never source missing code from unverified or expired settings.
+    if (mode === 'ssr-error' && !missing.length) return local();
+    return;
+  }
+  const { directory } = result;
   if (info.expiresAt > Date.now() && directory.revision < info.revision) return;
-  // A migration-only directory should still lead to the offline page with
-  // its backup and new-site links instead of waiting on the failed origin.
-  if (!directory.services.api?.length && !directory.services.assets?.length) return;
+  // A same-origin API can outlive an SSR failure. Only a migration-only
+  // directory needs the offline page with backup and new-site links.
+  if (
+    directory.sites[0] &&
+    directory.sites[0] !== self.location.origin &&
+    !directory.services.api?.length &&
+    !directory.services.assets?.length
+  )
+    return;
   if (missing.length) {
     const mirrors = (directory.services.assets || []).filter((origin) => origin !== self.location.origin);
     if (!mirrors.length) return;
@@ -97,7 +121,10 @@ export async function recover(cache: Cache, missing: string[]) {
     await Promise.all(missing.map((path) => restore(cache, path, mirrors, signal)));
   }
   if (directory.expiresAt <= Date.now()) return;
-  const data: Boot = { directory, endpoints: info.endpoints, mail: info.mail };
+  return renderShell(template, { directory, endpoints: info.endpoints, mail: info.mail });
+}
+
+async function renderShell(template: Response, data: Boot) {
   const encoded = encodeURIComponent(JSON.stringify(data));
   const html = (await template.text()).replace(
     '<head>',

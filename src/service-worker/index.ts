@@ -9,7 +9,7 @@ import { assetIntegrity, canRecover, missingFiles, recover, recoveryPath, repair
 
 const prefix = 'pixiviz-v2-';
 const shell = prefix + 'shell-' + version;
-const thumbnails = prefix + 'thumbs-v3-' + policyHash;
+const thumbnails = prefix + 'thumbs-' + policyHash + '-' + version;
 const offline = '/offline';
 const pages = new Set([offline, '/history', '/collection', '/about', '/privacy', '/tos']);
 const absolute = ({ path }: { path: string }) => new URL(path, self.location.href).pathname;
@@ -26,45 +26,59 @@ const offlineLife = 30 * 24 * 60 * 60 * 1000;
 
 async function install() {
   const cache = await caches.open(shell);
-  // All HTML here is an anonymous shell. The account, search, /jdc and API
-  // endpoints, artwork pages and originals never enter the service worker.
+  // One anonymous CSR document serves every eligible route. Never store the
+  // server-rendered document, including its hydration data, for a later visit.
   await cache.addAll(
-    [...files, ...pages, recoveryPath].map(
+    [...files, recoveryPath].map(
       (path) =>
         new Request(path, {
           credentials: 'omit',
           integrity: assetIntegrity(path),
-          // Reuse hashed assets loaded by the page. HTML and icons keep their
-          // names between releases and always need a fresh response.
           cache: versioned.has(path) ? 'force-cache' : 'reload',
           redirect: 'error',
         }),
     ),
   );
+  const template = await cache.match(recoveryPath, { ignoreVary: true });
+  if (
+    template?.headers.get('x-pixiviz-build') !== version ||
+    !template.headers.has('x-pixiviz-shell') ||
+    !template.headers.get('content-type')?.startsWith('text/html')
+  ) {
+    throw new Error('Missing or mismatched CSR shell');
+  }
+  await self.skipWaiting();
 }
 
 self.addEventListener('install', (event) => event.waitUntil(install()));
-self.addEventListener('message', (event) => {
-  if (event.data === 'activate' && event.origin === self.location.origin) event.waitUntil(self.skipWaiting());
-});
-// Older Vue/Workbox builds cached raw API responses and original archives.
-// Only retire entries that match BOTH the old cache name and the known host.
-// Keep unrelated apps, browser databases and personal backups intact.
-async function retireLegacy() {
+
+// Workbox used the package name and the registration scope for the precache.
+// Its generic runtime cache names can also contain unrelated applications.
+async function retireLegacy(names: string[]) {
   const images = /^https:\/\/pixiv-image(?:-[a-z]{2})?\.pwp\.link\//;
-  const legacy = new Map([
-    ['api-return', /^https:\/\/pixiviz-api-[a-z]{2}\.pwp\.link\//],
-    ['pic-master', images],
-    ['artist-avatar', images],
-    ['ugoira-zip', images],
+  const local = (url: string) => new URL(url).origin === self.location.origin;
+  const legacy = new Map<string, (url: string) => boolean>([
+    ['static-files', local],
+    ['static-imgs', local],
+    ['api-return', (url) => /^https:\/\/pixiviz-api-[a-z]{2}\.pwp\.link\//.test(url)],
+    ['pic-master', (url) => images.test(url)],
+    ['artist-avatar', (url) => images.test(url)],
+    ['ugoira-zip', (url) => images.test(url)],
+    ['gfont', (url) => url.startsWith('https://gfonts.pwp.link/')],
+    ['sponsor-avatar', (url) => url.startsWith('https://pic1.afdiancdn.com/')],
+    ['analytics', (url) => url.startsWith('https://analytics.alkinum.io/')],
   ]);
-  for (const name of await caches.keys()) {
-    const pattern = legacy.get(name);
-    if (!pattern) continue;
+  for (const name of names) {
+    if (name === shell || name === thumbnails) continue;
+    if (name.startsWith(prefix) || name === 'pixiviz-precache-v2-' + self.registration.scope) {
+      await caches.delete(name);
+      continue;
+    }
+    const matches = legacy.get(name);
+    if (!matches) continue;
     const cache = await caches.open(name);
     const keys = await cache.keys();
-    const obsolete = keys.filter((item) => pattern.test(item.url));
-    if (!obsolete.length) continue;
+    const obsolete = keys.filter((item) => matches(item.url));
     if (keys.length === obsolete.length) {
       await caches.delete(name);
       continue;
@@ -75,83 +89,63 @@ async function retireLegacy() {
   }
 }
 
-// Migrate only the same moderation policy. Read at most one bounded body per
-// slot, preserving its age so upgrading the app never renews an offline copy.
-async function migratePreviews(names: string[]) {
-  const sources = new Map<string, { cache: Cache; request: Request; revision: string }>();
-  for (const name of [prefix + 'thumbs-' + policyHash, prefix + 'thumbs-v2-' + policyHash]) {
-    if (!names.includes(name)) continue;
-    const cache = await caches.open(name);
-    for (const request of (await cache.keys()).slice(-maxImages)) {
-      const url = new URL(request.url);
-      if (/^\?format=(source|webp|avif)$/.test(url.search)) url.search = '';
-      const image = imageCacheIdentity(url, self.location.origin);
-      if (!image || (sources.get(image.key)?.revision || '') > image.revision) continue;
-      sources.delete(image.key);
-      sources.set(image.key, { cache, request, revision: image.revision });
-    }
-  }
-  if (!sources.size) return;
-  const target = await caches.open(thumbnails);
-  for (const [key, source] of [...sources].slice(-maxImages)) {
-    try {
-      const response = await source.cache.match(source.request, { ignoreVary: true });
-      if (!response) continue;
-      const savedAt = Number(response.headers.get('x-saved-at'));
-      const age = Date.now() - savedAt;
-      if (!(age >= 0 && age < offlineLife)) continue;
-      await savePreview(target, key, source.revision, response, savedAt);
-    } catch {
-      // An incomplete or evicted entry should not interrupt activation.
-    }
-  }
+async function refresh(client: WindowClient) {
+  // A running SPA knows its current route, which can differ from client.url.
+  // Vue/Workbox and early SvelteKit builds have no listener at all.
+  const { port1, port2 } = new MessageChannel();
+  const acknowledged = await new Promise<boolean>((resolve) => {
+    const timer = setTimeout(() => resolve(false), 500);
+    port1.onmessage = () => {
+      clearTimeout(timer);
+      resolve(true);
+    };
+    client.postMessage({ type: 'pixiviz:activated', version }, [port2]);
+  });
+  port1.close();
+  // Never wait for a navigation inside activate: its fetch may itself be
+  // queued behind the completion of this event.
+  if (!acknowledged) void client.navigate(client.url).catch(() => {});
 }
 
 self.addEventListener('activate', (event) => {
-  event.waitUntil(retireLegacy().catch(() => {}));
   event.waitUntil(
     (async () => {
-      const names = await caches.keys();
-      await migratePreviews(names).catch(() => {});
-      for (const name of names) {
-        if (name.startsWith(prefix) && name !== shell && name !== thumbnails) await caches.delete(name);
-      }
+      // skipWaiting transfers existing controlled windows before activate.
+      // Snapshot before claim so first-time visitors don't load twice.
+      const previous = await self.clients.matchAll({ type: 'window' });
       await self.clients.claim();
+      await Promise.allSettled([caches.keys().then(retireLegacy), ...previous.map(refresh)]);
     })(),
   );
 });
 
 async function navigate(request: Request, path: string) {
-  const cache = await caches.open(shell);
-  // Opening the offline page after a navigation timeout must not wait for
-  // that same unresponsive domain a second time.
-  if (path === offline) {
-    const hit = await cache.match(offline);
-    if (hit) return hit;
-  }
-  const timeout = new AbortController();
-  const timer = setTimeout(() => timeout.abort(), pages.has(path) ? 4000 : 16000);
   const localPage = pages.has(path);
+  const cache = await caches.open(shell);
   const missing = localPage || canRecover(path) ? missingFiles(cache, code).catch(() => []) : undefined;
   let result: Response | undefined;
-  try {
-    result = await fetch(request, { signal: timeout.signal });
-    if (result.status < 500) {
-      if (!missing || result.status !== 200 || result.redirected) return result;
-      // A newer deployment's SSR and modules must stay together, even if
-      // the previous worker is still waiting for the user to update.
-      if (result.headers.get('x-pixiviz-build') !== version) return result;
+  // The offline redirect must not spend another timeout on the failed host.
+  if (path !== offline) {
+    const timeout = new AbortController();
+    const timer = setTimeout(() => timeout.abort(), localPage ? 4000 : 16000);
+    try {
+      result = await fetch(request, { cache: 'no-store', signal: timeout.signal });
+      if (result.status < 500) {
+        if (!missing || result.status !== 200 || result.redirected) return result;
+        // Never pair a newer deployment's SSR with the installed build's CSR.
+        if (result.headers.get('x-pixiviz-build') !== version) return result;
+      }
+    } catch {
+      /* offline */
+    } finally {
+      clearTimeout(timer);
     }
-  } catch {
-    /* offline */
-  } finally {
-    clearTimeout(timer);
   }
-  if (missing) {
+  if (missing && (path !== offline || !(await missing).length)) {
     const gaps = await repairLocal(cache, await missing);
     if (result?.ok && !gaps.length) return result;
-    // Already cached anonymous pages can open immediately without discovery.
-    const recovered = (!localPage || gaps.length) && (await recover(cache, gaps).catch(() => undefined));
+    const mode = localPage ? 'local' : result && result.status >= 500 ? 'ssr-error' : 'public';
+    const recovered = await recover(cache, gaps, mode).catch(() => undefined);
     if (recovered) {
       void result?.body?.cancel();
       return recovered;
@@ -159,10 +153,6 @@ async function navigate(request: Request, path: string) {
     if (result?.ok) return result;
   }
   void result?.body?.cancel();
-  if (pages.has(path)) {
-    const hit = await cache.match(path);
-    if (hit) return hit;
-  }
   if (path !== offline) {
     const url = new URL(offline, self.location.origin);
     const from = publicPath(path);

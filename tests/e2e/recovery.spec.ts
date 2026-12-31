@@ -131,6 +131,44 @@ recovery(
   },
 );
 
+pwa(
+  'an SSR-only outage uses cached CSR with the same-origin API and then resumes SSR',
+  async ({ page, origin }) => {
+    let failed = true;
+    let directoryDown = false;
+    const seen: string[] = [];
+    origin.intercept((path, res) => {
+      seen.push(path);
+      if (
+        !failed ||
+        (!['/rank', '/collection', '/pic/41000'].includes(path) && !(directoryDown && path === '/jdc'))
+      )
+        return false;
+      res.writeHead(503).end();
+      return true;
+    });
+    await install(page);
+    seen.length = 0;
+    const rank = await page.goto('/rank');
+    expect(await rank!.text()).toContain('pixiviz-recovery');
+    await expect(page.locator('article')).toHaveCount(24);
+    expect(seen.some((path) => path.startsWith('/v1/illust/rank'))).toBe(true);
+    directoryDown = true;
+    const detail = await page.goto('/pic/41000');
+    expect(await detail!.text()).toContain('pixiviz-recovery');
+    await expect(page.locator('article.detail')).toBeVisible();
+    expect(seen.some((path) => path.startsWith('/v1/illust/detail'))).toBe(true);
+    const collection = await page.goto('/collection');
+    expect(await collection!.text()).toContain('pixiviz-recovery');
+    await expect(page.getByText('还没有收藏作品')).toBeVisible();
+    expect(seen.filter((path) => /__data\.json|^\/boot|^\/shell/.test(path))).toEqual([]);
+    failed = false;
+    const healthy = await page.goto('/rank');
+    expect(await healthy!.text()).toContain('湖上 41000');
+    await expect(page.locator('meta[name="pixiviz-recovery"]')).toHaveCount(0);
+  },
+);
+
 pwa('refusals, private paths and obsolete directories cannot activate recovery', async ({ page, origin }) => {
   await install(page);
   await page.waitForFunction(() => Object.keys(localStorage).some((key) => key.startsWith('jindan:2:')));
@@ -156,7 +194,9 @@ pwa('refusals, private paths and obsolete directories cannot activate recovery',
   for (const path of ['/admin', '/search/private?ignored', '/pic/41000?ignored']) {
     await page.goto(path);
     await expect(page).toHaveURL(path.includes('pic') ? '/offline?from=%2Fpic%2F41000' : '/offline');
-    await expect(page.locator('meta[name="pixiviz-recovery"]')).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: '暂时无法连接' })).toBeVisible();
+    const boot = await page.locator('meta[name="pixiviz-recovery"]').getAttribute('content');
+    expect(JSON.parse(decodeURIComponent(boot!)).directory.services.api).toEqual([]);
   }
   expect(discoveries).toBeGreaterThan(0);
 });
